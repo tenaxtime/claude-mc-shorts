@@ -236,7 +236,7 @@ class TestHeadlessLaunch(unittest.TestCase):
             self.assertEqual(cmd[:5], ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", str(scene.ROOT / "gradlew")])
             self.assertNotIn("WAYLAND_DISPLAY", env)
             self.assertEqual(env.get("LIBGL_ALWAYS_SOFTWARE"), "1")
-            self.assertEqual(env.get("SCENE_ENCODER"), "libx264")
+            self.assertEqual(env.get("SCENE_ENCODER"), "libopenh264")
             self.assertEqual(env.get("JAVA_HOME"), "/opt/jdk")
 
     def test_scene_headless_env_var_enables_headless(self) -> None:

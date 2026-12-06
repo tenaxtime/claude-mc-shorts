@@ -109,7 +109,7 @@ final class FlashbackBridge {
 		String[] enc = VideoCodec.H264.getEncoders();
 		String selectedEncoder = (encoderOverride != null && !encoderOverride.isBlank())
 			? encoderOverride.trim()
-			: (enc != null && enc.length > 0 ? enc[0] : null);
+			: (enc != null && enc.length > 0 ? enc[0] : "libopenh264");
 		ExportSettings settings = new ExportSettings("scene-engine", state, pos, yaw, pitch, w, h, start, end,
 			ExportProjection.PERSPECTIVE, 1.0f, fps, false, false,
 			VideoContainer.MP4, VideoCodec.H264, selectedEncoder, 20_000_000, false, false, noGui,

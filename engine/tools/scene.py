@@ -470,7 +470,7 @@ def doctor(_args):
             line(True, gpu_msg)
         else:
             note_gl = renderer or "no /dev/dri hardware GPU detected"
-            line(False, f"OpenGL / GPU: {note_gl} (will fall back to LIBGL_ALWAYS_SOFTWARE=1 + SCENE_ENCODER=libx264)",
+            line(False, f"OpenGL / GPU: {note_gl} (will fall back to LIBGL_ALWAYS_SOFTWARE=1 + SCENE_ENCODER=libopenh264)",
                  "install GPU drivers for hardware acceleration, or run headless with software rendering", required=False)
     sys.path.insert(0, str(ROOT / "tools"))
     import _pyenv
@@ -791,10 +791,10 @@ def _build_launch_cmd_and_env(java_dir, username, headless=False):
             cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", *cmd]
             env.pop("WAYLAND_DISPLAY", None)   # force GLFW to use the Xvfb X11 display
             env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
-            env.setdefault("SCENE_ENCODER", "libx264")
+            env.setdefault("SCENE_ENCODER", "libopenh264")
         elif not has_dri:
             env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
-            env.setdefault("SCENE_ENCODER", "libx264")
+            env.setdefault("SCENE_ENCODER", "libopenh264")
     return cmd, env
 
 
