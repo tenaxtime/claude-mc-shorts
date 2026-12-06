@@ -12,15 +12,15 @@ Works with **any AI coding agent** — Claude Code, Gemini CLI, Antigravity, Cur
 
 ### macOS & Linux
 ```bash
-git clone https://github.com/tenaxtime/claude-mc-shorts mc-shorts
-cd mc-shorts && ./setup.sh --all
+git clone https://github.com/MCGlitch1001/ai-mc-shorts.git
+cd ai-mc-shorts && ./setup.sh --all
 ```
 
 ### Windows (PowerShell)
 ```powershell
 winget install Python.Python.3.12 Gyan.FFmpeg
-git clone https://github.com/tenaxtime/claude-mc-shorts mc-shorts
-cd mc-shorts; .\setup.ps1 --all
+git clone https://github.com/MCGlitch1001/ai-mc-shorts.git
+cd ai-mc-shorts; .\setup.ps1 --all
 ```
 
 Then open your AI agent and say:
