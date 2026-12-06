@@ -50,7 +50,7 @@ class TestResolveTargets(unittest.TestCase):
             proj = Path(td) / "proj"
 
             pairs = install.resolve_targets(
-                ["universal", "claude", "gemini", "cursor", "codex", "copilot"],
+                ["universal", "claude", "gemini", "cursor", "codex", "copilot", "antigravity"],
                 scope="global",
                 project_dir=proj,
                 home_dir=home,
@@ -63,10 +63,11 @@ class TestResolveTargets(unittest.TestCase):
             self.assertEqual(by_name["codex"], home.resolve() / ".codex" / "skills" / "mc-shorts")
             # Copilot is always project-scoped even when scope="global"
             self.assertEqual(by_name["copilot"], proj.resolve() / ".github" / "skills" / "mc-shorts")
+            self.assertEqual(by_name["antigravity"], home.resolve() / ".gemini" / "config" / "skills" / "mc-shorts")
 
             proj_pairs = dict(
                 install.resolve_targets(
-                    ["universal", "claude"],
+                    ["universal", "claude", "antigravity"],
                     scope="project",
                     project_dir=proj,
                     home_dir=home,
@@ -74,6 +75,7 @@ class TestResolveTargets(unittest.TestCase):
             )
             self.assertEqual(proj_pairs["universal"], proj.resolve() / ".agents" / "skills" / "mc-shorts")
             self.assertEqual(proj_pairs["claude"], proj.resolve() / ".claude" / "skills" / "mc-shorts")
+            self.assertEqual(proj_pairs["antigravity"], proj.resolve() / ".agents" / "skills" / "mc-shorts")
 
     def test_custom_dir_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -233,7 +235,7 @@ class TestInteractivePrompt(unittest.TestCase):
         self.assertIsNone(choices["project_dir"])
 
     def test_prompt_reprompts_on_invalid_and_empty_custom_dir(self) -> None:
-        answers = iter(["bogus", "8", "", "/tmp/my-skills", "project", "/tmp/my-proj", "", "invalid_tts", ""])
+        answers = iter(["bogus", "9", "", "/tmp/my-skills", "project", "/tmp/my-proj", "", "invalid_tts", ""])
         with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
             choices = install._prompt_interactive()
         self.assertEqual(choices["targets"], ["custom"])

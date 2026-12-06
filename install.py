@@ -28,6 +28,7 @@ TARGET_CHOICES = (
     "cursor",
     "codex",
     "copilot",
+    "antigravity",
     "custom",
 )
 
@@ -38,6 +39,7 @@ STANDARD_TARGETS = (
     "cursor",
     "codex",
     "copilot",
+    "antigravity",
 )
 
 # Relative paths from home (global) or project root (project) to the skills parent dir.
@@ -48,6 +50,7 @@ _TARGET_REL_DIRS = {
     "cursor": Path(".cursor") / "skills",
     "codex": Path(".codex") / "skills",
     "copilot": Path(".github") / "skills",
+    "antigravity": Path(".gemini") / "config" / "skills",
 }
 
 COPY_ITEMS = (
@@ -140,6 +143,8 @@ def resolve_targets(
                     f"using {proj / rel / SKILL_NAME} instead of a global directory."
                 )
             dest = proj / rel / SKILL_NAME
+        elif name == "antigravity" and scope == "project":
+            dest = proj / ".agents" / "skills" / SKILL_NAME
         else:
             base = home if scope == "global" else proj
             dest = base / rel / SKILL_NAME
@@ -386,14 +391,15 @@ def _run_setup_and_doctor(
 def _prompt_interactive() -> dict[str, object]:
     print("\n=== mc-shorts Installer ===\n")
     print("Select target AI agent skill directories:")
-    print("  1) universal  (~/.agents/skills/mc-shorts) [Antigravity / Universal, Recommended]")
-    print("  2) claude     (~/.claude/skills/mc-shorts)")
-    print("  3) gemini     (~/.gemini/skills/mc-shorts)")
-    print("  4) cursor     (~/.cursor/skills/mc-shorts)")
-    print("  5) codex      (~/.codex/skills/mc-shorts)")
-    print("  6) copilot    (<project>/.github/skills/mc-shorts)")
-    print("  7) all        (all standard targets above)")
-    print("  8) custom     (specify a directory)")
+    print("  1) universal    (~/.agents/skills/mc-shorts) [Recommended]")
+    print("  2) claude       (~/.claude/skills/mc-shorts)")
+    print("  3) gemini       (~/.gemini/skills/mc-shorts)")
+    print("  4) cursor       (~/.cursor/skills/mc-shorts)")
+    print("  5) codex        (~/.codex/skills/mc-shorts)")
+    print("  6) copilot      (<project>/.github/skills/mc-shorts)")
+    print("  7) antigravity  (~/.gemini/config/skills/mc-shorts)")
+    print("  8) all          (all standard targets above)")
+    print("  9) custom       (specify a directory)")
     print("\nEnter one or more numbers or names (comma- or space-separated, e.g. 1,2 or claude,gemini):")
 
     mapping = {
@@ -403,8 +409,9 @@ def _prompt_interactive() -> dict[str, object]:
         "4": ["cursor"],
         "5": ["codex"],
         "6": ["copilot"],
-        "7": list(STANDARD_TARGETS),
-        "8": ["custom"],
+        "7": ["antigravity"],
+        "8": list(STANDARD_TARGETS),
+        "9": ["custom"],
     }
 
     targets: list[str] = []
@@ -427,7 +434,7 @@ def _prompt_interactive() -> dict[str, object]:
         if parsed:
             targets = parsed
         else:
-            print("No valid target selected. Enter 1-8 or a target name (e.g. claude, gemini).")
+            print("No valid target selected. Enter 1-9 or a target name (e.g. claude, gemini, antigravity).")
 
     custom_dir: Optional[Path] = None
     if "custom" in targets:

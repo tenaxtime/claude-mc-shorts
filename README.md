@@ -36,7 +36,8 @@ Then open your AI agent and say:
 
 | AI Agent | Install Command | Skill Directory |
 |---|---|---|
-| **Universal / Antigravity** | `python3 install.py --targets universal` | `~/.agents/skills/mc-shorts` |
+| **Universal** | `python3 install.py --targets universal` | `~/.agents/skills/mc-shorts` |
+| **Antigravity** | `python3 install.py --targets antigravity` | `~/.gemini/config/skills/mc-shorts` |
 | **Claude Code** | `python3 install.py --targets claude` | `~/.claude/skills/mc-shorts` |
 | **Gemini CLI** | `python3 install.py --targets gemini` | `~/.gemini/skills/mc-shorts` |
 | **Cursor** | `python3 install.py --targets cursor` | `~/.cursor/skills/mc-shorts` |
