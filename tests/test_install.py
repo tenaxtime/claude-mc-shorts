@@ -220,5 +220,39 @@ class TestInstallAndUninstall(unittest.TestCase):
                 self.assertFalse(path.exists())
 
 
+class TestInteractivePrompt(unittest.TestCase):
+    def test_prompt_multi_select_spaces_and_commas(self) -> None:
+        answers = iter(["2, 3 5", "global", "copy", "kokoro"])
+        with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
+            choices = install._prompt_interactive()
+        self.assertEqual(choices["targets"], ["claude", "gemini", "codex"])
+        self.assertEqual(choices["scope"], "global")
+        self.assertEqual(choices["mode"], "copy")
+        self.assertEqual(choices["tts"], "kokoro")
+        self.assertIsNone(choices["custom_dir"])
+        self.assertIsNone(choices["project_dir"])
+
+    def test_prompt_reprompts_on_invalid_and_empty_custom_dir(self) -> None:
+        answers = iter(["bogus", "8", "", "/tmp/my-skills", "project", "/tmp/my-proj", "", ""])
+        with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
+            choices = install._prompt_interactive()
+        self.assertEqual(choices["targets"], ["custom"])
+        self.assertEqual(choices["custom_dir"], Path("/tmp/my-skills"))
+        self.assertEqual(choices["project_dir"], Path("/tmp/my-proj"))
+        self.assertEqual(choices["scope"], "project")
+        self.assertEqual(choices["mode"], "symlink")
+        self.assertEqual(choices["tts"], "edge")
+
+    def test_main_select_flag_runs_interactive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            proj.mkdir()
+            answers = iter(["copilot", str(proj), "copy", "none"])
+            with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
+                rc = install.main(["--select", "--skip-setup"])
+            self.assertEqual(rc, 0)
+            self.assertTrue((proj / ".github" / "skills" / "mc-shorts" / "SKILL.md").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

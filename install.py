@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -314,7 +315,7 @@ def _run_setup_and_doctor(
 def _prompt_interactive() -> dict[str, object]:
     print("\n=== mc-shorts Installer ===\n")
     print("Select target AI agent skill directories:")
-    print("  1) universal  (~/.agents/skills/mc-shorts) [Recommended]")
+    print("  1) universal  (~/.agents/skills/mc-shorts) [Antigravity / Universal, Recommended]")
     print("  2) claude     (~/.claude/skills/mc-shorts)")
     print("  3) gemini     (~/.gemini/skills/mc-shorts)")
     print("  4) cursor     (~/.cursor/skills/mc-shorts)")
@@ -322,8 +323,8 @@ def _prompt_interactive() -> dict[str, object]:
     print("  6) copilot    (<project>/.github/skills/mc-shorts)")
     print("  7) all        (all standard targets above)")
     print("  8) custom     (specify a directory)")
+    print("\nEnter one or more numbers or names (comma- or space-separated, e.g. 1,2 or claude,gemini):")
 
-    raw = input("\nTargets [1]: ").strip() or "1"
     mapping = {
         "1": ["universal"],
         "2": ["claude"],
@@ -334,26 +335,49 @@ def _prompt_interactive() -> dict[str, object]:
         "7": list(STANDARD_TARGETS),
         "8": ["custom"],
     }
+
     targets: list[str] = []
-    for part in raw.split(","):
-        token = part.strip().lower()
-        if token in mapping:
-            targets.extend(mapping[token])
-        elif token in TARGET_CHOICES:
-            targets.append(token)
+    while not targets:
+        raw = input("Targets [1]: ").strip() or "1"
+        parsed: list[str] = []
+        for part in re.split(r"[\s,]+", raw):
+            token = part.strip().lower()
+            if not token:
+                continue
+            if token in mapping:
+                for t in mapping[token]:
+                    if t not in parsed:
+                        parsed.append(t)
+            elif token in TARGET_CHOICES:
+                if token not in parsed:
+                    parsed.append(token)
+            else:
+                print(f"Ignoring unrecognized choice: {token}")
+        if parsed:
+            targets = parsed
         else:
-            print(f"Ignoring unrecognized choice: {token}")
-    if not targets:
-        targets = ["universal"]
+            print("No valid target selected. Enter 1-8 or a target name (e.g. claude, gemini).")
 
     custom_dir: Optional[Path] = None
     if "custom" in targets:
-        c = input("Custom destination directory: ").strip()
-        if c:
-            custom_dir = Path(c)
+        while custom_dir is None:
+            c = input("Custom destination directory: ").strip()
+            if c:
+                custom_dir = Path(c)
+            else:
+                print("Custom destination directory cannot be empty.")
 
-    scope_in = input("Scope (global/project) [global]: ").strip().lower() or "global"
-    scope = scope_in if scope_in in ("global", "project") else "global"
+    if targets == ["copilot"]:
+        scope = "project"
+    else:
+        scope_in = input("Scope (global/project) [global]: ").strip().lower() or "global"
+        scope = scope_in if scope_in in ("global", "project") else "global"
+
+    project_dir: Optional[Path] = None
+    if scope == "project" or "copilot" in targets:
+        proj_in = input("Project directory [.]: ").strip()
+        if proj_in:
+            project_dir = Path(proj_in)
 
     mode_in = input("Install mode (symlink/copy) [symlink]: ").strip().lower() or "symlink"
     mode = mode_in if mode_in in ("symlink", "copy") else "symlink"
@@ -363,6 +387,7 @@ def _prompt_interactive() -> dict[str, object]:
     return {
         "targets": targets,
         "custom_dir": custom_dir,
+        "project_dir": project_dir,
         "scope": scope,
         "mode": mode,
         "tts": tts_in,
@@ -442,6 +467,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Show what would be done without modifying files or running setup.",
     )
     parser.add_argument(
+        "-i",
+        "--interactive",
+        "--select",
+        dest="interactive",
+        action="store_true",
+        help="Interactively choose which AI agent(s) and options to install.",
+    )
+    parser.add_argument(
         "-y",
         "--yes",
         "--non-interactive",
@@ -459,11 +492,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     source_dir = Path(__file__).resolve().parent
     has_target_flag = bool(args.targets or args.all or args.custom_dir)
+    use_interactive = (
+        args.interactive
+        or (not has_target_flag and not args.non_interactive and sys.stdin.isatty())
+    )
 
-    if not has_target_flag and not args.non_interactive and sys.stdin.isatty():
+    if use_interactive:
         choices = _prompt_interactive()
         targets = choices["targets"]  # type: ignore[assignment]
         custom_dir = choices["custom_dir"]  # type: ignore[assignment]
+        project_dir = choices["project_dir"]  # type: ignore[assignment]
         scope = str(choices["scope"])
         mode = str(choices["mode"])
         tts_provider = str(choices["tts"])
@@ -480,6 +518,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not targets:
             targets = ["universal"]
         custom_dir = args.custom_dir
+        project_dir = args.project_dir
         scope = args.scope
         mode = args.mode
         tts_provider = args.tts
@@ -488,7 +527,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         resolved = resolve_targets(
             targets=targets,
             scope=scope,
-            project_dir=args.project_dir,
+            project_dir=project_dir,
             custom_dir=custom_dir,
         )
     except ValueError as exc:

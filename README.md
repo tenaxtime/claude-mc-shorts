@@ -13,15 +13,17 @@ Works with **any AI coding agent** — Claude Code, Gemini CLI, Antigravity, Cur
 ### macOS & Linux
 ```bash
 git clone https://github.com/MCGlitch1001/ai-mc-shorts.git
-cd ai-mc-shorts && ./setup.sh --all
+cd ai-mc-shorts && ./setup.sh
 ```
 
 ### Windows (PowerShell)
 ```powershell
 winget install Python.Python.3.12 Gyan.FFmpeg
 git clone https://github.com/MCGlitch1001/ai-mc-shorts.git
-cd ai-mc-shorts; .\setup.ps1 --all
+cd ai-mc-shorts; .\setup.ps1
 ```
+
+The installer will ask which AI agent(s) you want to install into (or pass `--targets claude,gemini` / `--all` to skip the prompt).
 
 Then open your AI agent and say:
 > **"Make me a Minecraft Short about ..."** (or `/mc-shorts`)
