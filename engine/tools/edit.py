@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The editor: voice + recorded scenes -> a finished vertical Short (1080x1920, 30 fps, -14 LUFS).
 
-  python3 tools/edit.py edit.json            -> the Short, plus <out>_cuts.png (a frame at every cut, to check)
+  python3 tools/edit.py edit.json [--mc-dir PATH]  -> the Short, plus <out>_cuts.png (a frame at every cut, to check)
 
 Everything is timed on the voice. Each shot starts on a word of the script (a phrase you quote), shows the recorded
 moment you name, and lasts until the next shot starts, so every cut lands on the words and the picture always matches
@@ -82,44 +82,131 @@ def norm(s):
 
 # ------------------------------------------------------------------ game assets (from the user's own game, never shipped)
 GRADLE = Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle")   # where the dev game's files are
-# the normal Minecraft launcher's folder, a second place to look: macOS ~/Library/Application Support/minecraft,
-# Windows %APPDATA%\.minecraft
+
+
 def launcher_dir(windows=os.name == "nt", env=os.environ):
+    """Primary standard Minecraft launcher directory (or MC_DIR if set)."""
+    if env.get("MC_DIR"):
+        return Path(env["MC_DIR"]).expanduser()
     if windows:
         return Path(env.get("APPDATA") or Path.home() / "AppData" / "Roaming") / ".minecraft"
-    return Path.home() / "Library/Application Support/minecraft"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/minecraft"
+    return Path.home() / ".minecraft"
+
+
+def launcher_dirs(windows=None, env=os.environ, mc_dir=None):
+    """Ordered candidate Minecraft installation / launcher directories for this OS."""
+    if windows is None:
+        windows = os.name == "nt"
+    dirs = []
+    explicit = mc_dir or env.get("MC_DIR")
+    if explicit:
+        dirs.append(Path(explicit).expanduser())
+    if windows:
+        appdata = Path(env.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        dirs.extend([appdata / ".minecraft", appdata / "PrismLauncher"])
+    elif sys.platform == "darwin":
+        app_sup = Path.home() / "Library/Application Support"
+        dirs.extend([app_sup / "minecraft", app_sup / "PrismLauncher"])
+    else:
+        home = Path.home()
+        data_home = Path(env.get("XDG_DATA_HOME") or home / ".local/share")
+        dirs.extend([
+            home / ".minecraft",
+            home / ".var/app/com.mojang.Minecraft/.minecraft",
+            data_home / "PrismLauncher",
+            data_home / "multimc",
+            home / ".tlauncher",
+        ])
+    seen, out = set(), []
+    for d in dirs:
+        if d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
 
 
 LAUNCHER = launcher_dir()
 
 
-def game_jar():
-    mc = [l.split("=", 1)[1].strip() for l in open(ROOT / "gradle.properties") if l.startswith("minecraft_version")][0]
-    for p in (GRADLE / f"caches/fabric-loom/{mc}/minecraft-client.jar",
-              LAUNCHER / f"versions/{mc}/{mc}.jar"):
-        if p.exists():
-            return p
+def _mc_version():
+    with open(ROOT / "gradle.properties", encoding="utf-8") as f:
+        return [l.split("=", 1)[1].strip() for l in f if l.startswith("minecraft_version")][0]
+
+
+def _jar_candidates(base, mc):
+    """Yield candidate client JAR paths inside a Minecraft, PrismLauncher, MultiMC, or Loom directory."""
+    if base.is_file() and base.suffix == ".jar":
+        yield base
+        return
+    yield base / f"{mc}/minecraft-client.jar"
+    yield base / f"versions/{mc}/{mc}.jar"
+    yield base / f"libraries/com/mojang/minecraft/{mc}/minecraft-{mc}-client.jar"
+    inst_root = base / "instances"
+    if inst_root.is_dir():
+        for inst in sorted(inst_root.iterdir()):
+            if inst.is_dir():
+                yield inst / ".minecraft" / f"versions/{mc}/{mc}.jar"
+                yield inst / "minecraft" / f"versions/{mc}/{mc}.jar"
+
+
+def _asset_dirs(base):
+    """Yield candidate assets/ directories inside a Minecraft, PrismLauncher, MultiMC, or Loom directory."""
+    if (base / "indexes").is_dir() and (base / "objects").is_dir():
+        yield base
+    yield base / "assets"
+    inst_root = base / "instances"
+    if inst_root.is_dir():
+        for inst in sorted(inst_root.iterdir()):
+            if inst.is_dir():
+                yield inst / ".minecraft" / "assets"
+                yield inst / "minecraft" / "assets"
+
+
+def _search_roots(mc_dir=None):
+    """Priority order: 1) explicit --mc-dir / MC_DIR, 2) Gradle Fabric Loom cache, 3) standard & third-party launchers."""
+    explicit = mc_dir or os.environ.get("MC_DIR")
+    roots = []
+    if explicit:
+        roots.append(Path(explicit).expanduser())
+    roots.append(GRADLE / "caches/fabric-loom")
+    for d in launcher_dirs(env=os.environ, mc_dir=None):
+        if not explicit or d != Path(explicit).expanduser():
+            roots.append(d)
+    return roots
+
+
+def game_jar(mc_dir=None):
+    mc = _mc_version()
+    for root in _search_roots(mc_dir=mc_dir):
+        for p in _jar_candidates(root, mc):
+            if p.exists():
+                return p
     return None
 
 
-def game_sound(name, tmp):
+def game_sound(name, tmp, mc_dir=None):
     """A vanilla sound (e.g. 'random/levelup') from the game's downloaded assets, as wav; None if not found."""
-    idx_dirs = [GRADLE / "caches/fabric-loom/assets", LAUNCHER / "assets"]
-    for base in idx_dirs:
-        for idx in sorted(base.glob("indexes/*.json"), key=os.path.getmtime, reverse=True):
-            objs = json.load(open(idx)).get("objects", {})
-            o = objs.get(f"minecraft/sounds/{name}.ogg")
-            if o:
-                f = base / "objects" / o["hash"][:2] / o["hash"]
-                if f.exists():
-                    out = Path(tmp) / (name.replace("/", "_") + ".wav")
-                    run(["ffmpeg", "-v", "error", "-y", "-i", str(f), "-ac", "2", "-ar", "48000", str(out)])
-                    return out
+    for root in _search_roots(mc_dir=mc_dir):
+        for base in _asset_dirs(root):
+            if not base.is_dir():
+                continue
+            for idx in sorted(base.glob("indexes/*.json"), key=os.path.getmtime, reverse=True):
+                with open(idx, encoding="utf-8") as f:
+                    objs = json.load(f).get("objects", {})
+                o = objs.get(f"minecraft/sounds/{name}.ogg")
+                if o:
+                    snd = base / "objects" / o["hash"][:2] / o["hash"]
+                    if snd.exists():
+                        out = Path(tmp) / (name.replace("/", "_") + ".wav")
+                        run(["ffmpeg", "-v", "error", "-y", "-i", str(snd), "-ac", "2", "-ar", "48000", str(out)])
+                        return out
     return None
 
 
-def font_sheet():
-    jar = game_jar()
+def font_sheet(mc_dir=None):
+    jar = game_jar(mc_dir=mc_dir)
     if not jar:
         return None
     from PIL import Image
@@ -129,30 +216,94 @@ def font_sheet():
 
 
 # ------------------------------------------------------------------ word timings
+def _whisper_cli_path():
+    found = shutil.which("whisper-cli")
+    if found:
+        return found
+    for p in (ROOT / "whisper" / "Release" / "whisper-cli.exe", ROOT / "whisper" / "whisper-cli"):
+        if p.exists():
+            return str(p)
+    return None
+
+
 def whisper_words(voice, tmp):
     model = Path(os.environ.get("SCENE_WHISPER_MODEL", ROOT / "models" / "ggml-base.en.bin"))
-    cli = shutil.which("whisper-cli") or next((str(p) for p in [ROOT / "whisper" / "Release" / "whisper-cli.exe"] if p.exists()), None)
-    if not model.exists() or not cli:
-        if os.name == "nt":   # Windows: setup --whisper fetches whisper.cpp's Windows build into whisper/
-            sys.exit('no word timings: give "words", or run `python tools/scene.py setup --whisper`')
-        sys.exit('no word timings: give "words", or install whisper.cpp (brew install whisper-cpp) and run '
-                 "`python3 tools/scene.py setup --whisper`")
-    w16, base = Path(tmp) / "a16.wav", Path(tmp) / "wh"
-    run(["ffmpeg", "-v", "error", "-y", "-i", str(voice), "-ar", "16000", "-ac", "1", str(w16)])
-    subprocess.run([cli, "-m", str(model), "-f", str(w16), "-ml", "1", "-oj", "-of", str(base), "-l", "en", "-np"],
-                   capture_output=True, check=True)
-    out = []
-    for s in json.load(open(str(base) + ".json"))["transcription"]:
-        raw = s["text"]
-        if not raw.strip() or raw.strip().startswith("["):
-            continue
-        t0, t1 = s["offsets"]["from"] / 1000, s["offsets"]["to"] / 1000
-        if raw.startswith(" ") or not out:
-            out.append({"w": raw.strip(), "t0": t0, "t1": t1})
-        else:
-            out[-1]["w"] += raw.strip()
-            out[-1]["t1"] = max(out[-1]["t1"], t1)
-    return out
+    cli = _whisper_cli_path()
+    w16 = Path(tmp) / "a16.wav"
+    converted = False
+
+    def ensure_w16():
+        nonlocal converted
+        if not converted:
+            run(["ffmpeg", "-v", "error", "-y", "-i", str(voice), "-ar", "16000", "-ac", "1", str(w16)])
+            converted = True
+
+    if cli and model.exists():
+        ensure_w16()
+        base = Path(tmp) / "wh"
+        subprocess.run([cli, "-m", str(model), "-f", str(w16), "-ml", "1", "-oj", "-of", str(base), "-l", "en", "-np"],
+                       capture_output=True, check=True)
+        out = []
+        with open(str(base) + ".json", encoding="utf-8") as f:
+            data = json.load(f)
+        for s in data["transcription"]:
+            raw = s["text"]
+            if not raw.strip() or raw.strip().startswith("["):
+                continue
+            t0, t1 = s["offsets"]["from"] / 1000, s["offsets"]["to"] / 1000
+            if raw.startswith(" ") or not out:
+                out.append({"w": raw.strip(), "t0": t0, "t1": t1})
+            else:
+                out[-1]["w"] += raw.strip()
+                out[-1]["t1"] = max(out[-1]["t1"], t1)
+        return out
+
+    # Pure-Python fallback in pyenv/: faster-whisper, then pywhispercpp
+    try:
+        from faster_whisper import WhisperModel
+        ensure_w16()
+        fw_model = os.environ.get("SCENE_FASTER_WHISPER_MODEL", "base.en")
+        wm = WhisperModel(fw_model, device="cpu", compute_type="int8")
+        segments, _ = wm.transcribe(str(w16), language="en", word_timestamps=True)
+        out = []
+        for seg in segments:
+            for wd in (getattr(seg, "words", None) or []):
+                txt = (wd.word or "").strip()
+                if not txt:
+                    continue
+                out.append({"w": txt, "t0": round(float(wd.start), 3), "t1": round(float(wd.end), 3)})
+        return out
+    except ImportError:
+        pass
+
+    try:
+        from pywhispercpp.model import Model as WhisperCppModel
+        ensure_w16()
+        m = WhisperCppModel(str(model) if model.exists() else "base.en", print_realtime=False, print_progress=False)
+        segs = m.transcribe(str(w16), max_len=1, token_timestamps=True)
+        out = []
+        for seg in segs:
+            raw = getattr(seg, "text", "") or ""
+            if not raw.strip() or raw.strip().startswith("["):
+                continue
+            t0 = round(float(getattr(seg, "t0", 0)) / 100.0, 3)
+            t1 = round(float(getattr(seg, "t1", 0)) / 100.0, 3)
+            parts = raw.strip().split()
+            if len(parts) > 1:
+                dt = (t1 - t0) / len(parts)
+                for i, pw in enumerate(parts):
+                    out.append({"w": pw, "t0": round(t0 + i * dt, 3), "t1": round(t0 + (i + 1) * dt, 3)})
+            elif raw.startswith(" ") or not out:
+                out.append({"w": raw.strip(), "t0": t0, "t1": t1})
+            else:
+                out[-1]["w"] += raw.strip()
+                out[-1]["t1"] = max(out[-1]["t1"], t1)
+        return out
+    except ImportError:
+        pass
+
+    pycmd = "python" if os.name == "nt" else "python3"
+    sys.exit(f'no word timings: provide "words" (e.g. from tts.py), or run `{pycmd} tools/scene.py setup --whisper`')
 
 
 def fix_spelling(words, script):
@@ -288,9 +439,38 @@ def mc_caption(sheet, words, scale):
 
 def plain_caption(words, font_size=78):
     from PIL import Image, ImageDraw, ImageFont
-    fonts = ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf",
-             str(Path(os.environ.get("WINDIR") or "C:/Windows") / "Fonts" / "arialbd.ttf")]
-    f = next((ImageFont.truetype(p, font_size) for p in fonts if os.path.exists(p)), ImageFont.load_default(font_size))
+    fonts = [
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/Library/Fonts/Arial Bold.ttf",
+        str(Path(os.environ.get("WINDIR") or "C:/Windows") / "Fonts" / "arialbd.ttf"),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+    ]
+    if shutil.which("fc-match"):
+        try:
+            r = subprocess.run(["fc-match", "-f", "%{file}", "sans-serif:bold"], capture_output=True, text=True, timeout=3)
+            fc = r.stdout.strip()
+            if r.returncode == 0 and fc:
+                fonts.append(fc)
+        except Exception:
+            pass
+    f = None
+    for p in fonts:
+        if os.path.exists(p):
+            try:
+                f = ImageFont.truetype(p, font_size)
+                break
+            except OSError:
+                continue
+    if f is None:
+        f = ImageFont.load_default(font_size)
     text = " ".join(w for w, _ in words)
     d0 = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     bw = int(d0.textlength(text, font=f)) + 40
@@ -435,10 +615,16 @@ def render_graphic(g, sheet, length, folder):
 
 # ------------------------------------------------------------------ main
 def main():
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
-    cfg_path = Path(sys.argv[1]).resolve()
-    cfg = json.load(open(cfg_path))
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("edit_json", help="path to edit.json")
+    ap.add_argument("--mc-dir", help="path to a Minecraft installation directory (overrides MC_DIR)")
+    args = ap.parse_args()
+    if args.mc_dir:
+        os.environ["MC_DIR"] = str(Path(args.mc_dir).expanduser().resolve())
+    cfg_path = Path(args.edit_json).resolve()
+    with open(cfg_path, encoding="utf-8") as f:
+        cfg = json.load(f)
     here = cfg_path.parent
     voice = here / cfg["voice"]
     out = here / cfg.get("out", "short.mp4")
@@ -453,13 +639,17 @@ def main():
 def build(cfg, here, voice, out, scenes_dir, tmp):
     from PIL import Image
     # words
-    if cfg.get("words") and (here / cfg["words"]).exists():
-        words = json.load(open(here / cfg["words"]))
+    if isinstance(cfg.get("words"), list):
+        words = cfg["words"]
+    elif cfg.get("words") and (here / cfg["words"]).exists():
+        with open(here / cfg["words"], encoding="utf-8") as wf:
+            words = json.load(wf)
     else:
         words = whisper_words(voice, tmp)
         if cfg.get("script"):
-            words = fix_spelling(words, (here / cfg["script"]).read_text())
-        json.dump(words, open(here / (cfg.get("words") or "words.json"), "w"), indent=0)
+            words = fix_spelling(words, (here / cfg["script"]).read_text(encoding="utf-8"))
+        with open(here / (cfg.get("words") or "words.json"), "w", encoding="utf-8") as wf:
+            json.dump(words, wf, indent=0, ensure_ascii=False)
     total = dur(voice) + float(cfg.get("tail", 0.35))
 
     # shots on the voice clock
@@ -559,12 +749,12 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
     style, keys, ycap, maxw = cc.get("style", "minecraft"), {norm(k): v for k, v in cc.get("keywords", {}).items()}, cc.get("y", 1150), cc.get("max_words", 3)
     sheet = font_sheet() if style == "minecraft" else None
     if style == "minecraft" and sheet is None:
-        print("note: Minecraft font not found (start the game once); using plain captions")
+        print("note: Minecraft font not found (start the game once or pass --mc-dir); using plain captions")
         style = "plain"
     chunks, cur = [], []
     for i, w in enumerate(words):
         cur.append(i)
-        if w["w"][-1] in ".,:;?!" or len(cur) == maxw or i == len(words) - 1:
+        if (w.get("w") and w["w"][-1] in ".,:;?!") or len(cur) == maxw or i == len(words) - 1:
             chunks.append(cur)
             cur = []
     ovl = []
@@ -611,6 +801,8 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
     if gfx:
         if sheet is None:
             sheet = font_sheet()
+        if sheet is None:
+            sys.exit("graphics require the Minecraft font (start the game once or pass --mc-dir)")
         for gi, g in enumerate(gfx):
             t0 = float(g["at"]) if isinstance(g["at"], (int, float)) else phrase_time(words, g["at"]) + float(g.get("offset", 0))
             if "until" in g:

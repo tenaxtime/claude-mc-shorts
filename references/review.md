@@ -1,6 +1,6 @@
-# Step 7: Check before showing
+# Step 9: Check before showing
 
-Run this on the script + shot plan before showing the user, and on any finished cut they send (give timestamps).
+Run this on the script + shot plan before rendering (in Interactive Mode) or before delivering (in Autopilot Mode), and on any finished cut (give timestamps).
 Fix what fails first. Say what you checked.
 
 ## Topic
@@ -39,7 +39,7 @@ Fix what fails first. Say what you checked.
 
 ## Finished cut only
 - [ ] Every camera's `smooth:` line from the run said OK or WARN (no FAIL), and each WARN second was watched frame by frame.
-- [ ] `python3 engine/tools/check_smooth.py short.mp4` passes: no frozen frames, no frame stepping backwards, no camera
+- [ ] `python3 engine/tools/check_smooth.py short.mp4` (`python` on Windows) passes: no frozen frames, no frame stepping backwards, no camera
       lurching fast-slow. It prints the seconds; give them as timestamps if anything is flagged.
 - [ ] Loudness about -14 LUFS; the last line as loud as the rest.
 - [ ] No black flashes, stutters or frames lost at the end.

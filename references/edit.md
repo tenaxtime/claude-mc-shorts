@@ -1,10 +1,14 @@
 # Step 8: Voice and edit
 
 ## The voice
-- The user records it, or makes it with ElevenLabs. Ask for the file (WAV or MP3) of the approved script.
-- Voice on frame 0: trim any silence at the start of the file before editing.
-- Word timings come from whisper.cpp automatically (`words.json`); the script fixes their spelling. If a phrase isn't
-  found, open `words.json` and use the words as they were heard.
+- **Autopilot default (free, zero-key):** generate `voice.wav` and `words.json` directly from `script.txt` using `tts.py` (see `references/tts.md` for all providers and options):
+  ```bash
+  python3 engine/tools/tts.py speak script.txt --out voice.wav --words words.json --provider edge
+  ```
+  (Use `python` on Windows.)
+- **Other TTS providers & user recordings:** `tts.py speak` supports `--provider edge|kokoro|piper|elevenlabs|openai|custom|file` (`--voice ...`, `--speed ...`). List voices with `python3 engine/tools/tts.py voices --provider <name>` or install an optional provider with `python3 engine/tools/tts.py setup --provider <name>`.
+- **Word timings (`words.json`):** UTF-8 JSON array `[{"w": "word", "t0": 0.12, "t1": 0.45}, ...]`, produced automatically by `tts.py speak` (e.g. via `edge-tts` WordBoundary events or ElevenLabs timestamps) or via Whisper fallback in `edit.py` when using a recorded WAV/MP3 (`--provider file`). If a phrase isn't found, open `words.json` and use the words as they were heard.
+- Voice on frame 0: trim any leading silence at the start of the file before editing (`tts.py` trims automatically unless disabled).
 
 ## edit.json
 ```json
@@ -21,7 +25,7 @@
   "sounds": [{"at": "level ten", "sound": "levelup", "vol": 0.6}]
 }
 ```
-Run `python3 engine/tools/edit.py edit.json`. It writes the Short and `<out>_cuts.png` (a frame just after every cut).
+Run `python3 engine/tools/edit.py edit.json [--mc-dir <path>]` (use `python` on Windows; `--mc-dir` or `MC_DIR` is optional if you want assets from an existing Minecraft launcher folder). It writes the Short and `<out>_cuts.png` (a frame just after every cut).
 All fields are explained at the top of `engine/tools/edit.py`.
 
 ## Rules

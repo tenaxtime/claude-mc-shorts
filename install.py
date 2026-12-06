@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Cross-platform installer for the mc-shorts skill.
+
+Installs mc-shorts into universal (~/.agents/skills/mc-shorts) and agent-specific
+skill directories via symlink (default, with automatic copy fallback on Windows)
+or copy mode, then optionally runs scene.py setup and doctor.
+
+Standard library only (Python 3.9+).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Iterable, Optional
+
+SKILL_NAME = "mc-shorts"
+
+TARGET_CHOICES = (
+    "universal",
+    "claude",
+    "gemini",
+    "cursor",
+    "codex",
+    "copilot",
+    "custom",
+)
+
+STANDARD_TARGETS = (
+    "universal",
+    "claude",
+    "gemini",
+    "cursor",
+    "codex",
+    "copilot",
+)
+
+# Relative paths from home (global) or project root (project) to the skills parent dir.
+_TARGET_REL_DIRS = {
+    "universal": Path(".agents") / "skills",
+    "claude": Path(".claude") / "skills",
+    "gemini": Path(".gemini") / "skills",
+    "cursor": Path(".cursor") / "skills",
+    "codex": Path(".codex") / "skills",
+    "copilot": Path(".github") / "skills",
+}
+
+COPY_ITEMS = (
+    "SKILL.md",
+    "references",
+    "scripts",
+    "engine",
+    "tts.example.json",
+    "LICENSE",
+    "README.md",
+)
+
+# Heavy or transient directories inside engine/ excluded in --mode copy.
+ENGINE_EXCLUDED_DIRS = frozenset({
+    "pyenv",
+    "run",
+    "out",
+    "build",
+    ".gradle",
+    "jdk",
+    "models",
+    "whisper",
+    "expanded",
+    "__pycache__",
+})
+
+
+def check_python_version() -> None:
+    """Exit with a clear message if Python is older than 3.9."""
+    if sys.version_info < (3, 9):
+        ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        print(
+            f"Error: mc-shorts requires Python 3.9 or newer (found {ver}).\n"
+            "Install Python 3.9+ from https://www.python.org/downloads/ or your OS package manager.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+def _normalize_targets(raw_targets: Iterable[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_targets:
+        for part in str(item).split(","):
+            name = part.strip().lower()
+            if not name:
+                continue
+            if name not in TARGET_CHOICES:
+                raise ValueError(
+                    f"Unknown target {name!r}. Valid targets: {', '.join(TARGET_CHOICES)}"
+                )
+            if name not in seen:
+                seen.add(name)
+                out.append(name)
+    return out
+
+
+def resolve_targets(
+    targets: Iterable[str],
+    scope: str = "global",
+    project_dir: Optional[Path] = None,
+    custom_dir: Optional[Path] = None,
+    home_dir: Optional[Path] = None,
+) -> list[tuple[str, Path]]:
+    """Resolve target names into (target_name, destination_path) pairs."""
+    if scope not in ("global", "project"):
+        raise ValueError(f"Invalid scope {scope!r}; expected 'global' or 'project'.")
+
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    proj = Path(project_dir).expanduser().resolve() if project_dir else Path.cwd().resolve()
+    normalized = _normalize_targets(targets)
+
+    resolved: list[tuple[str, Path]] = []
+    for name in normalized:
+        if name == "custom":
+            if not custom_dir:
+                raise ValueError("Target 'custom' requires --custom-dir <path>.")
+            cpath = Path(custom_dir).expanduser()
+            if not cpath.is_absolute():
+                cpath = (Path.cwd() / cpath).resolve()
+            dest = cpath if cpath.name == SKILL_NAME else cpath / SKILL_NAME
+            resolved.append((name, dest))
+            continue
+
+        rel = _TARGET_REL_DIRS[name]
+        if name == "copilot":
+            if scope == "global":
+                print(
+                    "Note: GitHub Copilot skills are project-scoped; "
+                    f"using {proj / rel / SKILL_NAME} instead of a global directory."
+                )
+            dest = proj / rel / SKILL_NAME
+        else:
+            base = home if scope == "global" else proj
+            dest = base / rel / SKILL_NAME
+        resolved.append((name, dest))
+
+    return resolved
+
+
+def _remove_existing(path: Path) -> None:
+    """Remove an existing file, symlink, junction, or directory."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def _copy_engine_tree(src_engine: Path, dst_engine: Path) -> None:
+    """Copy engine/ while skipping heavy/transient directories."""
+    def _ignore(dirpath: str, names: list[str]) -> set[str]:
+        rel = Path(dirpath).relative_to(src_engine)
+        ignored: set[str] = set()
+        for n in names:
+            if n == "__pycache__" or n.endswith(".pyc"):
+                ignored.add(n)
+            elif rel == Path(".") and n in ENGINE_EXCLUDED_DIRS:
+                ignored.add(n)
+        return ignored
+
+    shutil.copytree(src_engine, dst_engine, ignore=_ignore, dirs_exist_ok=True)
+
+
+def _copy_skill_tree(source_dir: Path, dest_path: Path) -> None:
+    """Copy skill files from source_dir to dest_path."""
+    dest_path.mkdir(parents=True, exist_ok=True)
+    for item in COPY_ITEMS:
+        src = source_dir / item
+        if not src.exists():
+            continue
+        dst = dest_path / item
+        if item == "engine" and src.is_dir():
+            _copy_engine_tree(src, dst)
+        elif src.is_dir():
+            shutil.copytree(
+                src,
+                dst,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                dirs_exist_ok=True,
+            )
+        else:
+            shutil.copy2(src, dst)
+
+
+def install_target(
+    source_dir: Path,
+    dest_path: Path,
+    mode: str = "symlink",
+    dry_run: bool = False,
+) -> str:
+    """Install mc-shorts from source_dir to dest_path.
+
+    Returns the mode actually used: 'symlink', 'copy', or 'dry-run'.
+    Falls back to 'copy' automatically if symlinking fails (e.g. Windows privileges).
+    """
+    if mode not in ("symlink", "copy"):
+        raise ValueError(f"Invalid mode {mode!r}; expected 'symlink' or 'copy'.")
+
+    src = Path(source_dir).resolve()
+    dst = Path(dest_path)
+
+    if src == dst.resolve() if dst.exists() and not dst.is_symlink() else False:
+        return mode
+
+    if dry_run:
+        print(f"[dry-run] Would install ({mode}): {dst} <- {src}")
+        return "dry-run"
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink() or dst.exists():
+        _remove_existing(dst)
+
+    if mode == "symlink":
+        try:
+            os.symlink(src, dst, target_is_directory=True)
+            print(f"Installed (symlink): {dst} -> {src}")
+            return "symlink"
+        except (OSError, NotImplementedError) as exc:
+            print(
+                f"Symlink unavailable for {dst} ({exc}); falling back to copy mode."
+            )
+            mode = "copy"
+
+    _copy_skill_tree(src, dst)
+    print(f"Installed (copy): {dst}")
+    return "copy"
+
+
+def uninstall_target(dest_path: Path, dry_run: bool = False) -> bool:
+    """Remove mc-shorts from dest_path. Returns True if removed or would remove."""
+    dst = Path(dest_path)
+    if not dst.is_symlink() and not dst.exists():
+        print(f"Not installed (skipping): {dst}")
+        return False
+
+    if dry_run:
+        print(f"[dry-run] Would remove: {dst}")
+        return True
+
+    _remove_existing(dst)
+    print(f"Removed: {dst}")
+    return True
+
+
+def _ffmpeg_advice() -> str:
+    system = platform.system().lower()
+    if system == "darwin":
+        return "  macOS:   brew install ffmpeg"
+    if system == "windows":
+        return "  Windows: winget install Gyan.FFmpeg"
+    return (
+        "  Linux:   sudo apt install ffmpeg   (Debian/Ubuntu)\n"
+        "           sudo dnf install ffmpeg   (Fedora)\n"
+        "           sudo pacman -S ffmpeg     (Arch)"
+    )
+
+
+def _run_setup_and_doctor(
+    skill_dir: Path,
+    tts_provider: str,
+    shaders: bool,
+    whisper: bool,
+) -> int:
+    scene_py = skill_dir / "engine" / "tools" / "scene.py"
+    if not scene_py.exists():
+        print(f"Warning: {scene_py} not found; skipping engine setup.", file=sys.stderr)
+        return 0
+
+    if shutil.which("ffmpeg") is None:
+        print(
+            "\nHeads up: 'ffmpeg' was not found on your PATH. Video editing requires ffmpeg.\n"
+            "Install it with:\n" + _ffmpeg_advice() + "\n"
+        )
+
+    setup_cmd = [sys.executable, str(scene_py), "setup"]
+    if whisper:
+        setup_cmd.append("--whisper")
+    if shaders:
+        setup_cmd.append("--shaders")
+    if tts_provider:
+        setup_cmd.extend(["--tts", tts_provider])
+
+    print(f"\nRunning engine setup: {' '.join(setup_cmd)}")
+    rc = subprocess.call(setup_cmd)
+    if rc != 0:
+        print(
+            f"\nSetup exited with code {rc}. You can re-run it anytime with:\n"
+            f"  {' '.join(setup_cmd)}",
+            file=sys.stderr,
+        )
+        return rc
+
+    doctor_cmd = [sys.executable, str(scene_py), "doctor"]
+    print(f"\nRunning environment check: {' '.join(doctor_cmd)}")
+    doc_rc = subprocess.call(doctor_cmd)
+    if doc_rc != 0:
+        print(
+            "\nSome checks reported missing items above. Follow the fix hints printed by doctor,\n"
+            "then re-run: " + " ".join(doctor_cmd),
+            file=sys.stderr,
+        )
+    return doc_rc
+
+
+def _prompt_interactive() -> dict[str, object]:
+    print("\n=== mc-shorts Installer ===\n")
+    print("Select target AI agent skill directories:")
+    print("  1) universal  (~/.agents/skills/mc-shorts) [Recommended]")
+    print("  2) claude     (~/.claude/skills/mc-shorts)")
+    print("  3) gemini     (~/.gemini/skills/mc-shorts)")
+    print("  4) cursor     (~/.cursor/skills/mc-shorts)")
+    print("  5) codex      (~/.codex/skills/mc-shorts)")
+    print("  6) copilot    (<project>/.github/skills/mc-shorts)")
+    print("  7) all        (all standard targets above)")
+    print("  8) custom     (specify a directory)")
+
+    raw = input("\nTargets [1]: ").strip() or "1"
+    mapping = {
+        "1": ["universal"],
+        "2": ["claude"],
+        "3": ["gemini"],
+        "4": ["cursor"],
+        "5": ["codex"],
+        "6": ["copilot"],
+        "7": list(STANDARD_TARGETS),
+        "8": ["custom"],
+    }
+    targets: list[str] = []
+    for part in raw.split(","):
+        token = part.strip().lower()
+        if token in mapping:
+            targets.extend(mapping[token])
+        elif token in TARGET_CHOICES:
+            targets.append(token)
+        else:
+            print(f"Ignoring unrecognized choice: {token}")
+    if not targets:
+        targets = ["universal"]
+
+    custom_dir: Optional[Path] = None
+    if "custom" in targets:
+        c = input("Custom destination directory: ").strip()
+        if c:
+            custom_dir = Path(c)
+
+    scope_in = input("Scope (global/project) [global]: ").strip().lower() or "global"
+    scope = scope_in if scope_in in ("global", "project") else "global"
+
+    mode_in = input("Install mode (symlink/copy) [symlink]: ").strip().lower() or "symlink"
+    mode = mode_in if mode_in in ("symlink", "copy") else "symlink"
+
+    tts_in = input("Default TTS provider (edge/kokoro/piper/elevenlabs/openai/none) [edge]: ").strip().lower() or "edge"
+
+    return {
+        "targets": targets,
+        "custom_dir": custom_dir,
+        "scope": scope,
+        "mode": mode,
+        "tts": tts_in,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="install.py",
+        description="Install the mc-shorts skill for AI coding agents and set up Scene Engine.",
+    )
+    parser.add_argument(
+        "--targets",
+        nargs="+",
+        metavar="TARGET",
+        help=(
+            "Target agent(s), space- or comma-separated: "
+            + ", ".join(TARGET_CHOICES)
+        ),
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Install to all standard agent skill directories.",
+    )
+    parser.add_argument(
+        "--scope",
+        choices=("global", "project"),
+        default="global",
+        help="Install globally in home directory or into --project-dir (default: global).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("symlink", "copy"),
+        default="symlink",
+        help="Install via symlink (default, falls back to copy on Windows if needed) or copy.",
+    )
+    parser.add_argument(
+        "--custom-dir",
+        type=Path,
+        help="Destination directory for --targets custom.",
+    )
+    parser.add_argument(
+        "--project-dir",
+        type=Path,
+        default=None,
+        help="Project root directory for project-scoped installs (default: current directory).",
+    )
+    parser.add_argument(
+        "--tts",
+        default="edge",
+        help="TTS provider to configure during setup (default: edge; use 'none' to skip).",
+    )
+    parser.add_argument(
+        "--no-shaders",
+        action="store_true",
+        help="Skip downloading Iris/Sodium/shaders during engine setup.",
+    )
+    parser.add_argument(
+        "--no-whisper",
+        action="store_true",
+        help="Skip downloading Whisper speech-to-text during engine setup.",
+    )
+    parser.add_argument(
+        "--skip-setup",
+        action="store_true",
+        help="Only install/link the skill files; skip scene.py setup and doctor.",
+    )
+    parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Uninstall mc-shorts from the selected targets.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would be done without modifying files or running setup.",
+    )
+    parser.add_argument(
+        "-y",
+        "--yes",
+        "--non-interactive",
+        dest="non_interactive",
+        action="store_true",
+        help="Run non-interactively using defaults when no targets are specified.",
+    )
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    check_python_version()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    source_dir = Path(__file__).resolve().parent
+    has_target_flag = bool(args.targets or args.all or args.custom_dir)
+
+    if not has_target_flag and not args.non_interactive and sys.stdin.isatty():
+        choices = _prompt_interactive()
+        targets = choices["targets"]  # type: ignore[assignment]
+        custom_dir = choices["custom_dir"]  # type: ignore[assignment]
+        scope = str(choices["scope"])
+        mode = str(choices["mode"])
+        tts_provider = str(choices["tts"])
+    else:
+        targets = []
+        if args.all:
+            targets.extend(STANDARD_TARGETS)
+            if args.custom_dir:
+                targets.append("custom")
+        if args.targets:
+            targets.extend(args.targets)
+        if args.custom_dir and "custom" not in [t.lower() for t in targets]:
+            targets.append("custom")
+        if not targets:
+            targets = ["universal"]
+        custom_dir = args.custom_dir
+        scope = args.scope
+        mode = args.mode
+        tts_provider = args.tts
+
+    try:
+        resolved = resolve_targets(
+            targets=targets,
+            scope=scope,
+            project_dir=args.project_dir,
+            custom_dir=custom_dir,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.uninstall:
+        for _name, dest in resolved:
+            uninstall_target(dest, dry_run=args.dry_run)
+        return 0
+
+    installed_dirs: list[Path] = []
+    for _name, dest in resolved:
+        install_target(source_dir, dest, mode=mode, dry_run=args.dry_run)
+        installed_dirs.append(dest)
+
+    if args.dry_run or args.skip_setup:
+        return 0
+
+    # Deduplicate resolved paths (symlinks point back to source_dir).
+    seen_real: set[Path] = set()
+    final_rc = 0
+    for d in installed_dirs:
+        real = d.resolve()
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        rc = _run_setup_and_doctor(
+            skill_dir=real,
+            tts_provider=tts_provider,
+            shaders=not args.no_shaders,
+            whisper=not args.no_whisper,
+        )
+        if rc != 0:
+            final_rc = rc
+
+    if final_rc == 0:
+        print("\nDone! Ask your AI agent to make a Minecraft Short (e.g. 'make me a Minecraft Short').")
+    return final_rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

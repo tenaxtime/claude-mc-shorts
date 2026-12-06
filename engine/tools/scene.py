@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""One command for everything the Scene Engine needs. Python 3.9+, standard library only. macOS or Windows.
+"""One command for everything the Scene Engine needs. Python 3.9+, standard library only. Linux, macOS, or Windows.
 
   python3 tools/scene.py setup               download what's missing: a private Java 25 (into jdk/) and Flashback (into run/mods/)
   python3 tools/scene.py doctor              check everything is in place; exit 1 if something required is missing
   python3 tools/scene.py start               start the game in the background and wait until it's ready for plans
+      --headless        run inside a virtual X11 display (xvfb-run) on Linux
   python3 tools/scene.py run PLAN.json ...   record + export each plan: out/<plan name>/ gets replay.zip, log.json,
                                              <camera>.mp4 and frames/
       --record          only record (replay + log), no videos
@@ -14,6 +15,7 @@
       --retakes N       record again up to N times if the machine was too busy and the timing drifted (default 3)
       --keep-open       leave the game running afterwards (faster next time; stop it with `stop`)
       --wait-lock MIN   if another game holds the lock, wait up to MIN minutes instead of giving up
+      --headless        run inside a virtual X11 display (xvfb-run) on Linux
   python3 tools/scene.py status              is the game running, who holds the lock, what's in the inbox
   python3 tools/scene.py stop                close the game
 
@@ -50,10 +52,9 @@ JDK = ROOT / "jdk"
 LOCK = Path(os.environ.get("GAME_LOCK") or RUN / ".game-lock")
 FLASHBACK_TESTED = "0.43.6"          # the Flashback version this engine was tested with
 UA = {"User-Agent": "scene-engine-setup"}
-WINDOWS_NOTE = ("note: Windows support is new. If something breaks, open an issue on GitHub "
-                "(https://github.com/tenaxtime/claude-mc-shorts/issues) and it gets fixed.")
 MARK = f"scene.home={ROOT}"          # the game process carries this (build.gradle), so we can find it
 WIN = os.name == "nt"
+LINUX = platform.system() == "Linux"
 EXE = ".exe" if WIN else ""
 PYCMD = "python" if WIN else "python3"    # what to type: Windows' Python installer makes `python`, not `python3`
 
@@ -62,9 +63,67 @@ def say(*a):
     print(*a, flush=True)
 
 
+def _env_truthy(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _linux_pkg_manager():
+    """Detect the Linux package manager for accurate install hints."""
+    for cmd, name in (("apt-get", "apt"), ("apt", "apt"), ("pacman", "pacman"),
+                      ("dnf", "dnf"), ("zypper", "zypper"), ("nix-env", "nix"), ("nix", "nix")):
+        if shutil.which(cmd):
+            return name
+    return None
+
+
+def _linux_install_cmd(pkg):
+    """Return a distro-appropriate install command for `pkg` ('ffmpeg' or 'xvfb')."""
+    pm = _linux_pkg_manager()
+    cmds = {
+        "ffmpeg": {
+            "apt": "sudo apt-get update && sudo apt-get install -y ffmpeg",
+            "pacman": "sudo pacman -S --needed ffmpeg",
+            "dnf": "sudo dnf install -y ffmpeg",
+            "zypper": "sudo zypper install -y ffmpeg",
+            "nix": "nix-env -iA nixpkgs.ffmpeg",
+        },
+        "xvfb": {
+            "apt": "sudo apt-get update && sudo apt-get install -y xvfb",
+            "pacman": "sudo pacman -S --needed xorg-server-xvfb",
+            "dnf": "sudo dnf install -y xorg-x11-server-Xvfb",
+            "zypper": "sudo zypper install -y xvfb-run",
+            "nix": "nix-env -iA nixpkgs.xvfb-run",
+        },
+    }
+    if pm and pkg in cmds and pm in cmds[pkg]:
+        return cmds[pkg][pm]
+    return f"install {pkg} using your distribution's package manager"
+
+
+def _linux_dri_devices():
+    dri = Path("/dev/dri")
+    if not dri.is_dir():
+        return []
+    return sorted(list(dri.glob("renderD*")) + list(dri.glob("card*")))
+
+
+def _linux_gl_renderer():
+    """Return (has_glxinfo, renderer_str) when DISPLAY is set and glxinfo exists, else (False, '')."""
+    if not os.environ.get("DISPLAY") or not shutil.which("glxinfo"):
+        return False, ""
+    try:
+        r = subprocess.run(["glxinfo", "-B"], capture_output=True, text=True, timeout=5)
+        for line_txt in r.stdout.splitlines():
+            if "OpenGL renderer string:" in line_txt:
+                return True, line_txt.split(":", 1)[1].strip()
+        return r.returncode == 0, ""
+    except Exception:
+        return False, ""
+
+
 def props():
     p = {}
-    for line in (ROOT / "gradle.properties").read_text().splitlines():
+    for line in (ROOT / "gradle.properties").read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.strip().startswith("#"):
             k, v = line.split("=", 1)
             p[k.strip()] = v.strip()
@@ -73,17 +132,22 @@ def props():
 
 # ------------------------------------------------------------------ java, flashback, tools
 def java_home():
-    """The Java 25 to use: the private one in jdk/, else $JAVA_HOME, else (Mac) the system's own java_home -v 25."""
+    """The Java 25 to use: the private one in jdk/, else $JAVA_HOME, else system Java 25."""
     cands = [JDK / "Contents" / "Home", JDK]
     if os.environ.get("SCENE_PRIVATE_JAVA"):   # testing: ignore any Java installed on the machine
         cands = cands[:2]
-    elif os.environ.get("JAVA_HOME"):
-        cands.append(Path(os.environ["JAVA_HOME"]))
-    if not os.environ.get("SCENE_PRIVATE_JAVA") and platform.system() == "Darwin":
-        try:
-            cands.append(Path(subprocess.run(["/usr/libexec/java_home", "-v", "25"], capture_output=True, text=True).stdout.strip()))
-        except OSError:
-            pass
+    else:
+        if os.environ.get("JAVA_HOME"):
+            cands.append(Path(os.environ["JAVA_HOME"]))
+        if platform.system() == "Darwin":
+            try:
+                cands.append(Path(subprocess.run(["/usr/libexec/java_home", "-v", "25"], capture_output=True, text=True).stdout.strip()))
+            except OSError:
+                pass
+        elif LINUX:
+            jbin = shutil.which("java")
+            if jbin:
+                cands.append(Path(jbin).resolve().parent.parent)
     for c in cands:
         java = c / "bin" / f"java{EXE}"
         if c != Path("") and java.exists() and java_version(java) >= 25:
@@ -187,8 +251,11 @@ def unpack_jdk(archive, dest):
 
 
 def setup(_args):
-    if platform.system() not in ("Darwin", "Windows"):
-        say("note: this is made for macOS and Windows")
+    if not WIN:
+        gw = ROOT / "gradlew"
+        if gw.exists() and not os.access(gw, os.X_OK):
+            os.chmod(gw, gw.stat().st_mode | 0o111)
+            say("gradlew: made executable (chmod +x)")
     if java_home():
         say(f"java: OK ({java_home()})")
     else:
@@ -212,16 +279,6 @@ def setup(_args):
         say(f"flashback: downloading {f['filename']} ({f['size'] // 1_000_000} MB) from Modrinth ...")
         download(f["url"], RUN / "mods" / f["filename"], f["hashes"]["sha512"])
         say(f"flashback: OK ({f['filename']})")
-    if getattr(_args, "whisper", False) and WIN and not whisper_cli():
-        whisper_windows()
-    if getattr(_args, "whisper", False):   # word timings for the edit (whisper.cpp's small English model, MIT)
-        model = ROOT / "models" / "ggml-base.en.bin"
-        if model.exists():
-            say("whisper model: OK")
-        else:
-            say("whisper model: downloading ggml-base.en.bin (about 150 MB) ...")
-            download("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin", model)
-            say("whisper model: OK")
     if getattr(_args, "shaders", False):
         mc = props()["minecraft_version"]
         iris_needs = set()
@@ -253,7 +310,44 @@ def setup(_args):
     try:
         _pyenv.make(say)
     except Exception as e:
-        say(f"python packages: couldn't install numpy + Pillow ({e}); the editor and the smoothness check need them")
+        say(f"python packages: couldn't install core packages ({e}); the editor, smoothness check, and TTS need them")
+    if getattr(_args, "whisper", False):
+        if WIN and not whisper_cli():
+            whisper_windows()
+        model = ROOT / "models" / "ggml-base.en.bin"
+        if model.exists():
+            say("whisper model: OK")
+        else:
+            say("whisper model: downloading ggml-base.en.bin (about 150 MB) ...")
+            download("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin", model)
+            say("whisper model: OK")
+        if LINUX or not whisper_cli():
+            py_exe = str(_pyenv.PY) if _pyenv.PY.exists() else None
+            if _pyenv.has_module("faster_whisper", py_exe) or _pyenv.has_module("pywhispercpp", py_exe):
+                say("whisper python: OK")
+            else:
+                installed = False
+                for pkg in ("faster-whisper", "pywhispercpp"):
+                    try:
+                        _pyenv.install_packages([pkg], say=say)
+                        installed = True
+                        say(f"whisper python: OK ({pkg})")
+                        break
+                    except Exception as e:
+                        say(f"whisper python: couldn't install {pkg} ({e})")
+                if not installed:
+                    say("whisper python: optional fallback unavailable (use `tts.py` words.json or install whisper-cli)")
+    tts_provider = getattr(_args, "tts", "edge")
+    if tts_provider and tts_provider != "none":
+        tts_script = ROOT / "tools" / "tts.py"
+        if tts_script.exists():
+            py_bin = str(_pyenv.PY if _pyenv.PY.exists() else sys.executable)
+            say(f"tts: setting up provider '{tts_provider}' ...")
+            r = subprocess.run([py_bin, str(tts_script), "setup", "--provider", tts_provider])
+            if r.returncode != 0:
+                raise SystemExit(f"tts: setup failed for provider '{tts_provider}' (exit {r.returncode})")
+        else:
+            say("tts: tools/tts.py not found; skipping TTS provider setup")
     say(f"setup done. Run `{PYCMD} tools/scene.py doctor` to check the rest.")
 
 
@@ -261,12 +355,14 @@ WHISPER_DIR = ROOT / "whisper"    # Windows: whisper.cpp's own Windows build, do
 
 
 def whisper_cli():
-    """whisper.cpp's command line program: on PATH (Homebrew on the Mac), or the Windows build in whisper/."""
+    """whisper.cpp's command line program: on PATH, or the local build in whisper/."""
     found = shutil.which("whisper-cli")
     if found:
         return found
-    exe = WHISPER_DIR / "Release" / "whisper-cli.exe"
-    return str(exe) if exe.exists() else None
+    for exe in (WHISPER_DIR / "Release" / "whisper-cli.exe", WHISPER_DIR / "whisper-cli"):
+        if exe.exists():
+            return str(exe)
+    return None
 
 
 def whisper_windows():
@@ -329,10 +425,10 @@ def doctor(_args):
         if not ok and required:
             bad += 1
 
-    system = {"Darwin": "macOS", "Windows": "Windows"}.get(platform.system(), platform.system())
-    line(system in ("macOS", "Windows"), system, "this is made for macOS and Windows", required=False)
-    if WIN:
-        say(WINDOWS_NOTE)
+    sys_name = platform.system()
+    system = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(sys_name, sys_name)
+    line(sys_name in ("Darwin", "Windows", "Linux"), f"OS: {system} ({platform.machine()})",
+         "Linux, macOS, and Windows are supported", required=False)
     line(sys.version_info >= (3, 9), f"Python {platform.python_version()}", "install Python 3.9 or newer")
     j = java_home()
     line(j is not None, f"Java 25 ({j})" if j else "Java 25", f"{PYCMD} tools/scene.py setup")
@@ -341,18 +437,65 @@ def doctor(_args):
     if WIN:
         line((ROOT / "gradlew.bat").exists(), "gradlew.bat", "gradlew.bat is missing: download the skill again")
         ff = "winget install Gyan.FFmpeg (then open a new terminal so it's found)"
-        wh = f"{PYCMD} tools/scene.py setup --whisper (only needed for word timings in the edit)"
+        wh = f"{PYCMD} tools/scene.py setup --whisper (only needed for word timings if not using tts.py)"
+    elif LINUX:
+        line(os.access(ROOT / "gradlew", os.X_OK), "gradlew is executable", f"chmod +x {ROOT / 'gradlew'}")
+        ff = _linux_install_cmd("ffmpeg")
+        wh = f"{PYCMD} tools/scene.py setup --whisper (installs Python whisper in pyenv/, or install whisper-cli)"
     else:
         line(os.access(ROOT / "gradlew", os.X_OK), "gradlew is executable", f"chmod +x {ROOT / 'gradlew'}")
-        ff, wh = "brew install ffmpeg", "brew install whisper-cpp (only needed for word timings in the edit)"
+        ff = "brew install ffmpeg"
+        wh = f"brew install whisper-cpp (or {PYCMD} tools/scene.py setup --whisper)"
     for tool, fix, req in [("ffmpeg", ff, True), ("ffprobe", ff, True)]:
         line(shutil.which(tool) is not None, tool, fix, required=req)
-    line(whisper_cli() is not None, "whisper-cli", wh, required=False)
+    if LINUX:
+        disp = os.environ.get("DISPLAY")
+        wdisp = os.environ.get("WAYLAND_DISPLAY")
+        has_display = bool(disp or wdisp)
+        xvfb = shutil.which("xvfb-run")
+        xvfb_fix = _linux_install_cmd("xvfb")
+        line(xvfb is not None, "xvfb-run" + (f" ({xvfb})" if xvfb else " (required for headless Linux)"),
+             xvfb_fix, required=not has_display)
+        if has_display:
+            d_parts = [p for p in (f"DISPLAY={disp}" if disp else "", f"WAYLAND_DISPLAY={wdisp}" if wdisp else "") if p]
+            line(True, f"display: {', '.join(d_parts)}")
+        else:
+            line(xvfb is not None, "display: headless (no DISPLAY/WAYLAND_DISPLAY; will use xvfb-run)",
+                 xvfb_fix, required=False)
+        dri = _linux_dri_devices()
+        has_glx, renderer = _linux_gl_renderer()
+        sw_gl = "llvmpipe" in renderer.lower() or "softpipe" in renderer.lower()
+        if dri and not sw_gl:
+            gpu_msg = f"OpenGL / GPU: {', '.join(d.name for d in dri)}" + (f" ({renderer})" if renderer else "")
+            line(True, gpu_msg)
+        else:
+            note_gl = renderer or "no /dev/dri hardware GPU detected"
+            line(False, f"OpenGL / GPU: {note_gl} (will fall back to LIBGL_ALWAYS_SOFTWARE=1 + SCENE_ENCODER=libx264)",
+                 "install GPU drivers for hardware acceleration, or run headless with software rendering", required=False)
     sys.path.insert(0, str(ROOT / "tools"))
     import _pyenv
+    py_exe = str(_pyenv.PY) if _pyenv.PY.exists() else None
+    cli_wh = whisper_cli()
+    py_wh = _pyenv.has_module("faster_whisper", py_exe) or _pyenv.has_module("pywhispercpp", py_exe)
+    if cli_wh:
+        line(True, f"whisper (whisper-cli: {cli_wh})", required=False)
+    elif py_wh:
+        which_py = "faster-whisper" if _pyenv.has_module("faster_whisper", py_exe) else "pywhispercpp"
+        line(True, f"whisper (Python {which_py} in pyenv/)", required=False)
+    else:
+        line(False, "whisper (only needed if not using tts.py words.json)", wh, required=False)
     miss = _pyenv.missing()
-    line(not miss, "Python packages numpy + Pillow (the editor, the smoothness check)" + (f": missing {', '.join(miss)}" if miss else ""),
+    line(not miss, "Python packages (numpy, Pillow, yt-dlp, certifi, edge-tts)" + (f": missing {', '.join(miss)}" if miss else ""),
          f"{PYCMD} tools/scene.py setup")
+    try:
+        import tts
+        tts_ok, tts_summary, tts_fix = tts.doctor_info()
+        line(tts_ok, f"TTS: {tts_summary}" if not tts_summary.lower().startswith("tts") else tts_summary,
+             tts_fix, required=False)
+    except ImportError:
+        line(False, "TTS module (tools/tts.py not found)", "check engine/tools/tts.py", required=False)
+    except Exception as e:
+        line(False, f"TTS check error: {e}", "check tts.json or engine/tools/tts.py", required=False)
     opt = RUN / "optional-mods"
     shaders_ok = (opt.is_dir() and any(opt.glob("iris*.jar")) and any(opt.glob("sodium*.jar"))
                   and (RUN / "shaderpacks").is_dir() and any((RUN / "shaderpacks").glob("*.zip")))
@@ -503,8 +646,8 @@ def kill(pid, tree=False, hard=False):
 
 
 def keep_awake(pid):
-    """Keep the computer from sleeping while the process runs (the Mac's caffeinate -w; on Windows a small helper
-    that holds SetThreadExecutionState until the process ends)."""
+    """Keep the computer from sleeping while the process runs (macOS caffeinate, Linux systemd-inhibit /
+    gnome-session-inhibit, Windows SetThreadExecutionState)."""
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if WIN:
         helper = ("import ctypes,sys\n"
@@ -518,6 +661,30 @@ def keep_awake(pid):
         subprocess.Popen([sys.executable, "-c", helper, str(pid)], creationflags=flags, **quiet)
     elif shutil.which("caffeinate"):
         subprocess.Popen(["caffeinate", "-dimsu", "-w", str(pid)], start_new_session=True, **quiet)
+    elif LINUX:
+        wait_cmd = [
+            sys.executable, "-c",
+            "import os,time,sys\n"
+            "pid=int(sys.argv[1])\n"
+            "while True:\n"
+            " try:\n  os.kill(pid,0)\n"
+            " except ProcessLookupError:\n  break\n"
+            " except PermissionError:\n  pass\n"
+            " time.sleep(2)",
+            str(pid),
+        ]
+        if shutil.which("systemd-inhibit"):
+            subprocess.Popen(
+                ["systemd-inhibit", "--what=idle:sleep", "--who=scene-engine",
+                 "--why=Recording Minecraft scenes", *wait_cmd],
+                start_new_session=True, **quiet,
+            )
+        elif shutil.which("gnome-session-inhibit"):
+            subprocess.Popen(
+                ["gnome-session-inhibit", "--inhibit", "idle",
+                 "--reason", "Recording Minecraft scenes", *wait_cmd],
+                start_new_session=True, **quiet,
+            )
 
 
 def game_pids():
@@ -530,8 +697,27 @@ def game_pids():
         # a process id can be reused after the game is gone: it must be a java process started before the file
         ours = alive and name.lower().startswith("java") and created <= GAME_PID.stat().st_mtime + 2
         return [pid] if ours else []
-    r = subprocess.run(["pgrep", "-f", MARK], capture_output=True, text=True)
-    return [int(p) for p in r.stdout.split()]
+    if shutil.which("pgrep"):
+        r = subprocess.run(["pgrep", "-f", MARK], capture_output=True, text=True)
+        pids = [int(p) for p in r.stdout.split() if p.isdigit()]
+        if pids:
+            return pids
+    # Fallback (e.g., Linux without procps/pgrep): check run/scene-engine/game.pid + /proc/<pid>/cmdline
+    try:
+        pid = int(GAME_PID.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return []
+    if not pid_alive(pid):
+        return []
+    cmdline = Path(f"/proc/{pid}/cmdline")
+    if cmdline.exists():
+        try:
+            cmd = cmdline.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+            if "java" not in cmd.lower() and MARK not in cmd:
+                return []
+        except OSError:
+            return []
+    return [pid]
 
 
 def game_running():
@@ -579,7 +765,7 @@ def release_lock():
 
 def gradle_cmd():
     """The project's Gradle wrapper. Windows: gradlew.bat through cmd, run in the engine folder (cwd), so a path with
-    spaces never goes through cmd's quoting. macOS: ./gradlew."""
+    spaces never goes through cmd's quoting. Linux/macOS: ./gradlew."""
     return ["cmd", "/c", "gradlew.bat"] if WIN else [str(ROOT / "gradlew")]
 
 
@@ -588,33 +774,63 @@ def new_group():
     return {"creationflags": 0x00000200} if WIN else {"start_new_session": True}   # CREATE_NEW_PROCESS_GROUP
 
 
-def start(args=None, quiet=False, username="Actor", looks="", shaders=False):
+def _build_launch_cmd_and_env(java_dir, username, headless=False):
+    """Build (cmd, env) for launching Minecraft via Gradle, wrapping with xvfb-run on headless Linux."""
+    env = dict(os.environ, JAVA_HOME=str(java_dir))
+    cmd = gradle_cmd() + ["--console=plain", "runClient", f"-Pusername={username}"]
+    if LINUX:
+        has_display = bool(env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+        need_xvfb = bool(headless or not has_display)
+        has_dri = bool(_linux_dri_devices())
+        if need_xvfb:
+            if not shutil.which("xvfb-run"):
+                raise SystemExit(
+                    "xvfb-run is required for headless mode on Linux. Install it with:\n"
+                    f"  {_linux_install_cmd('xvfb')}"
+                )
+            cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", *cmd]
+            env.pop("WAYLAND_DISPLAY", None)   # force GLFW to use the Xvfb X11 display
+            env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+            env.setdefault("SCENE_ENCODER", "libx264")
+        elif not has_dri:
+            env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+            env.setdefault("SCENE_ENCODER", "libx264")
+    return cmd, env
+
+
+def start(args=None, quiet=False, username="Actor", looks="", shaders=False, headless=False):
+    use_headless = bool(headless or getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS"))
     state_file = ENGINE / "game.json"
-    want = {"username": username, "looks": looks, "shaders": shaders}
+    want = {"username": username, "looks": looks, "shaders": shaders, "headless": use_headless}
     if game_running():
         have = json.loads(state_file.read_text()) if state_file.exists() else {}
-        if have == want:
+        if {"headless": False, **have} == want:
             if not quiet:
                 say("game: already running")
             return
-        say("game: restarting (skins, textures or shaders changed)")
+        say("game: restarting (skins, textures, shaders or display mode changed)")
         stop(None)
     j = java_home()
     if not j or not flashback_jar():
         raise SystemExit(f"not set up yet: run `{PYCMD} tools/scene.py setup` first")
+    if not WIN:
+        gw = ROOT / "gradlew"
+        if gw.exists() and not os.access(gw, os.X_OK):
+            os.chmod(gw, gw.stat().st_mode | 0o111)
     take_lock(getattr(args, "wait_lock", 0) or 0)
     INBOX.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, JAVA_HOME=str(j))
+    cmd, env = _build_launch_cmd_and_env(j, username, headless=use_headless)
     gradle_home = Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle")
     first = not (gradle_home / "caches" / "fabric-loom" / props()["minecraft_version"]).is_dir()
-    say("game: starting" + (" (this first start downloads Minecraft and the build tools: a few minutes)" if first else "") + " ...")
+    mode_note = " [headless xvfb]" if (LINUX and cmd[0] == "xvfb-run") else ""
+    say(f"game: starting{mode_note}" + (" (this first start downloads Minecraft and the build tools: a few minutes)" if first else "") + " ...")
     log = open(GAME_LOG, "w")
     use_looks_pack()
     set_shaders(shaders)
     ENGINE.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps(want))
     GAME_PID.unlink(missing_ok=True)
-    p = subprocess.Popen(gradle_cmd() + ["--console=plain", "runClient", f"-Pusername={username}"], cwd=ROOT, env=env, stdout=log,
+    p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log,
                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **new_group())
     (ENGINE / "gradle.pid").write_text(str(p.pid))
     keep_awake(p.pid)   # the computer must not sleep while the game runs
@@ -722,7 +938,8 @@ def restart():
     say("  restarting the game ...")
     have = json.loads((ENGINE / "game.json").read_text()) if (ENGINE / "game.json").exists() else {}
     stop(None)
-    start(None, quiet=True, username=have.get("username", "Actor"), looks=have.get("looks", ""), shaders=have.get("shaders", False))
+    start(None, quiet=True, username=have.get("username", "Actor"), looks=have.get("looks", ""),
+          shaders=have.get("shaders", False), headless=have.get("headless", False))
 
 
 PREVIEW_SCALE, PREVIEW_FPS = 4, 10
@@ -808,7 +1025,8 @@ def run(args):
     out_root = Path(args.out).resolve() if args.out else ROOT / "out"
     started_here = not game_running()
     username, looks = build_looks(plans)
-    start(args, quiet=True, username=username, looks=looks)
+    use_headless = bool(getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS"))
+    start(args, quiet=True, username=username, looks=looks, headless=use_headless)
     failed = []
     try:
         for path, name, d in plans:
@@ -821,7 +1039,7 @@ def run(args):
                 ticks += int((w["to"] - w["from"]) * (20 / w.get("rate", 4) - 1))
             preview = getattr(args, "preview", False)
             if not args.export and not (preview and (out / "replay.zip").exists() and (out / "log.json").exists()):
-                start(None, quiet=True, username=username, looks=looks, shaders=False)   # record without shaders (lighter)
+                start(None, quiet=True, username=username, looks=looks, shaders=False, headless=use_headless)   # record without shaders (lighter)
                 ok = False
                 for take in range(1, args.retakes + 1):
                     ok, err = run_step(path, name, "record", 300 + ticks // 20 * 4)
@@ -847,7 +1065,8 @@ def run(args):
             if not args.record:
                 if preview:
                     path = preview_plan(path, d)
-                start(None, quiet=True, username=username, looks=looks, shaders=False if preview else bool(d.get("export", {}).get("shaders")))
+                start(None, quiet=True, username=username, looks=looks,
+                      shaders=False if preview else bool(d.get("export", {}).get("shaders")), headless=use_headless)
                 gout.mkdir(parents=True, exist_ok=True)
                 for f in ("replay.zip", "log.json"):        # export only: bring the recording to the game side
                     if not (gout / f).exists() and (out / f).exists():
@@ -929,9 +1148,11 @@ def main():
     su = sub.add_parser("setup")
     su.add_argument("--shaders", action="store_true", help="also download Iris, Sodium and a free shader pack")
     su.add_argument("--whisper", action="store_true", help="also download the speech-to-text model for word timings")
+    su.add_argument("--tts", default="edge", help="TTS provider to set up (default: edge; 'none' to skip)")
     sub.add_parser("doctor")
     s = sub.add_parser("start")
     s.add_argument("--wait-lock", type=int, default=0)
+    s.add_argument("--headless", action="store_true", help="run in a virtual X11 display (xvfb-run) on Linux")
     sub.add_parser("stop")
     sub.add_parser("status")
     r = sub.add_parser("run")
@@ -944,6 +1165,7 @@ def main():
     r.add_argument("--keep-open", action="store_true")
     r.add_argument("--wait-lock", type=int, default=0)
     r.add_argument("--out", help="where results go (default: out/ in this project)")
+    r.add_argument("--headless", action="store_true", help="run in a virtual X11 display (xvfb-run) on Linux")
     a = ap.parse_args()
     rc = {"setup": setup, "doctor": doctor, "start": start, "stop": stop, "status": status, "run": run}[a.cmd](a)
     sys.exit(rc or 0)
