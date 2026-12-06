@@ -222,7 +222,7 @@ class TestInstallAndUninstall(unittest.TestCase):
 
 class TestInteractivePrompt(unittest.TestCase):
     def test_prompt_multi_select_spaces_and_commas(self) -> None:
-        answers = iter(["2, 3 5", "global", "copy", "kokoro"])
+        answers = iter(["2, 3 5", "global", "copy", "2"])
         with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
             choices = install._prompt_interactive()
         self.assertEqual(choices["targets"], ["claude", "gemini", "codex"])
@@ -233,7 +233,7 @@ class TestInteractivePrompt(unittest.TestCase):
         self.assertIsNone(choices["project_dir"])
 
     def test_prompt_reprompts_on_invalid_and_empty_custom_dir(self) -> None:
-        answers = iter(["bogus", "8", "", "/tmp/my-skills", "project", "/tmp/my-proj", "", ""])
+        answers = iter(["bogus", "8", "", "/tmp/my-skills", "project", "/tmp/my-proj", "", "invalid_tts", ""])
         with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
             choices = install._prompt_interactive()
         self.assertEqual(choices["targets"], ["custom"])
@@ -247,11 +247,41 @@ class TestInteractivePrompt(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             proj = Path(td) / "proj"
             proj.mkdir()
-            answers = iter(["copilot", str(proj), "copy", "none"])
+            answers = iter(["copilot", str(proj), "copy", "6"])
             with mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
                 rc = install.main(["--select", "--skip-setup"])
             self.assertEqual(rc, 0)
             self.assertTrue((proj / ".github" / "skills" / "mc-shorts" / "SKILL.md").is_file())
+
+    def test_concise_setup_and_doctor_hides_noisy_ok_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_fake_skill_repo(Path(td) / "skill")
+            fake_proc = mock.MagicMock()
+            fake_proc.stdout = iter([
+                "java: OK (/usr/lib/jvm/java-25)\n",
+                "Requirement already satisfied: numpy in ./pyenv\n",
+                "flashback: downloading flashback.jar (4 MB) from Modrinth ...\n",
+                "python packages: OK (numpy, Pillow, yt-dlp, certifi, edge-tts)\n",
+            ])
+            fake_proc.wait.return_value = 0
+            fake_doc = mock.MagicMock(returncode=0, stdout="[OK  ] Python 3.12\n", stderr="")
+
+            buf = []
+            with mock.patch("install.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                 mock.patch("install.subprocess.Popen", return_value=fake_proc), \
+                 mock.patch("install.subprocess.run", return_value=fake_doc), \
+                 mock.patch("builtins.print", side_effect=lambda *a, **_kw: buf.append(" ".join(str(x) for x in a))):
+                rc = install._run_setup_and_doctor(root, "edge", True, True, verbose=False)
+
+            self.assertEqual(rc, 0)
+            joined = "\n".join(buf)
+            self.assertIn("Setting up Scene Engine (TTS: edge)...", joined)
+            self.assertIn("downloading flashback.jar", joined)
+            self.assertIn("Scene Engine setup: OK", joined)
+            self.assertIn("Environment check: OK", joined)
+            self.assertNotIn("Requirement already satisfied", joined)
+            self.assertNotIn("java: OK", joined)
+            self.assertNotIn("[OK  ] Python 3.12", joined)
 
 
 if __name__ == "__main__":

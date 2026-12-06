@@ -265,11 +265,33 @@ def _ffmpeg_advice() -> str:
     )
 
 
+def _is_progress_line(line: str) -> bool:
+    """Return True for setup lines worth showing in concise (non-verbose) mode."""
+    low = line.lower()
+    if not low or low.startswith("requirement already satisfied") or low.startswith("[notice]"):
+        return False
+    return any(
+        kw in low
+        for kw in (
+            "downloading",
+            "making ",
+            "installing ",
+            "setting up ",
+            "error",
+            "failed",
+            "couldn't",
+            "warning",
+            "setup note:",
+        )
+    )
+
+
 def _run_setup_and_doctor(
     skill_dir: Path,
     tts_provider: str,
     shaders: bool,
     whisper: bool,
+    verbose: bool = False,
 ) -> int:
     scene_py = skill_dir / "engine" / "tools" / "scene.py"
     if not scene_py.exists():
@@ -290,26 +312,75 @@ def _run_setup_and_doctor(
     if tts_provider:
         setup_cmd.extend(["--tts", tts_provider])
 
-    print(f"\nRunning engine setup: {' '.join(setup_cmd)}")
-    rc = subprocess.call(setup_cmd)
+    doctor_cmd = [sys.executable, str(scene_py), "doctor"]
+
+    if verbose:
+        print(f"\nRunning engine setup: {' '.join(setup_cmd)}")
+        rc = subprocess.call(setup_cmd)
+        if rc != 0:
+            print(
+                f"\nSetup exited with code {rc}. You can re-run it anytime with:\n"
+                f"  {' '.join(setup_cmd)}",
+                file=sys.stderr,
+            )
+            return rc
+
+        print(f"\nRunning environment check: {' '.join(doctor_cmd)}")
+        doc_rc = subprocess.call(doctor_cmd)
+        if doc_rc != 0:
+            print(
+                "\nSome checks reported missing items above. Follow the fix hints printed by doctor,\n"
+                "then re-run: " + " ".join(doctor_cmd),
+                file=sys.stderr,
+            )
+        return doc_rc
+
+    tts_note = f" (TTS: {tts_provider})" if tts_provider and tts_provider != "none" else ""
+    print(f"\nSetting up Scene Engine{tts_note}...")
+    proc = subprocess.Popen(
+        setup_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    captured: list[str] = []
+    shown: set[int] = set()
+    assert proc.stdout is not None
+    for raw_line in proc.stdout:
+        line = raw_line.rstrip("\r\n")
+        idx = len(captured)
+        captured.append(line)
+        if _is_progress_line(line):
+            print(f"  {line}")
+            shown.add(idx)
+    rc = proc.wait()
     if rc != 0:
+        for idx, line in enumerate(captured):
+            if idx not in shown and line.strip():
+                print(f"  {line}", file=sys.stderr)
         print(
-            f"\nSetup exited with code {rc}. You can re-run it anytime with:\n"
+            f"\nSetup exited with code {rc}. Re-run with --verbose for full logs:\n"
             f"  {' '.join(setup_cmd)}",
             file=sys.stderr,
         )
         return rc
+    print("Scene Engine setup: OK")
 
-    doctor_cmd = [sys.executable, str(scene_py), "doctor"]
-    print(f"\nRunning environment check: {' '.join(doctor_cmd)}")
-    doc_rc = subprocess.call(doctor_cmd)
-    if doc_rc != 0:
+    print("Verifying environment...")
+    doc_res = subprocess.run(doctor_cmd, capture_output=True, text=True)
+    if doc_res.returncode == 0:
+        print("Environment check: OK")
+    else:
+        if doc_res.stdout:
+            print(doc_res.stdout.rstrip())
+        if doc_res.stderr:
+            print(doc_res.stderr.rstrip(), file=sys.stderr)
         print(
-            "\nSome checks reported missing items above. Follow the fix hints printed by doctor,\n"
+            "\nSome checks reported missing items above. Follow the fix hints printed above,\n"
             "then re-run: " + " ".join(doctor_cmd),
             file=sys.stderr,
         )
-    return doc_rc
+    return doc_res.returncode
 
 
 def _prompt_interactive() -> dict[str, object]:
@@ -382,7 +453,29 @@ def _prompt_interactive() -> dict[str, object]:
     mode_in = input("Install mode (symlink/copy) [symlink]: ").strip().lower() or "symlink"
     mode = mode_in if mode_in in ("symlink", "copy") else "symlink"
 
-    tts_in = input("Default TTS provider (edge/kokoro/piper/elevenlabs/openai/none) [edge]: ").strip().lower() or "edge"
+    tts_menu = (
+        ("1", "edge", "Free cloud TTS via Microsoft Edge, native word timings [Recommended]"),
+        ("2", "kokoro", "Offline local neural TTS (downloads ~300 MB model)"),
+        ("3", "piper", "Ultra-light offline local TTS"),
+        ("4", "elevenlabs", "Cloud TTS (requires ELEVENLABS_API_KEY)"),
+        ("5", "openai", "Cloud TTS (requires OPENAI_API_KEY)"),
+        ("6", "none", "Skip TTS setup"),
+    )
+    print("\nSelect default TTS module:")
+    for num, name, desc in tts_menu:
+        print(f"  {num}) {name:<11} {desc}")
+
+    tts_by_num = {num: name for num, name, _ in tts_menu}
+    tts_valid = {name for _, name, _ in tts_menu} | {"custom", "file"}
+    tts_in = ""
+    while not tts_in:
+        raw_tts = input("TTS module [1]: ").strip().lower() or "1"
+        if raw_tts in tts_by_num:
+            tts_in = tts_by_num[raw_tts]
+        elif raw_tts in tts_valid:
+            tts_in = raw_tts
+        else:
+            print(f"Invalid TTS choice: {raw_tts!r}. Enter 1-6 or a provider name.")
 
     return {
         "targets": targets,
@@ -465,6 +558,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Show what would be done without modifying files or running setup.",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show full setup and doctor output instead of concise status lines.",
     )
     parser.add_argument(
         "-i",
@@ -560,6 +659,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             tts_provider=tts_provider,
             shaders=not args.no_shaders,
             whisper=not args.no_whisper,
+            verbose=args.verbose,
         )
         if rc != 0:
             final_rc = rc
