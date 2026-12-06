@@ -237,5 +237,66 @@ class TestEndToEndCustomAndFileProviders(unittest.TestCase):
                 self.assertEqual(wf.getframerate(), 48000)
 
 
+class TestElevenLabsSetupAndLineTimings(unittest.TestCase):
+    def test_elevenlabs_setup_verify_and_voice_resolution(self) -> None:
+        prov = get_provider("elevenlabs")
+        self.assertEqual(prov.resolve_voice_id("George"), "JBFqnCBsd6RMkjVDRZzb")
+        self.assertEqual(prov.resolve_voice_id("adam"), "pNInz6obpgDQGcFmaJgB")
+
+        fake_voices_resp = mock.MagicMock()
+        fake_voices_resp.read.return_value = json.dumps({
+            "voices": [{"voice_id": "abc123custom456789", "name": "Narrator Pro"}]
+        }).encode("utf-8")
+        fake_voices_resp.__enter__.return_value = fake_voices_resp
+        fake_voices_resp.__exit__.return_value = False
+
+        with mock.patch("tts_providers.elevenlabs.urlopen_ssl", return_value=fake_voices_resp):
+            self.assertEqual(prov.resolve_voice_id("Narrator Pro", api_key="sk-ok"), "abc123custom456789")
+            prov.setup(elevenlabs_api_key="sk-ok", say=lambda *_a: None)
+
+        import urllib.error
+        import io
+        err_401 = urllib.error.HTTPError("https://api.elevenlabs.io/v1/user", 401, "Unauthorized", {}, io.BytesIO(b'{"detail":"invalid"}'))
+        with mock.patch("tts_providers.elevenlabs.urlopen_ssl", side_effect=err_401):
+            with self.assertRaises(TTSError):
+                prov.setup(elevenlabs_api_key="sk-bad", say=lambda *_a: None)
+
+    def test_save_user_config_and_summarize_script_timings(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ucfg = root / "mc-shorts" / "tts.json"
+            tts.save_user_config(
+                provider="elevenlabs",
+                voice="JBFqnCBsd6RMkjVDRZzb",
+                model="eleven_multilingual_v2",
+                api_key="sk-test-key",
+                set_default=True,
+                user_cfg_path=ucfg,
+            )
+            cfg = tts.resolve_config(cwd=root, env={}, user_cfg_path=ucfg)
+            self.assertEqual(cfg["provider"], "elevenlabs")
+            self.assertEqual(cfg["voice"], "JBFqnCBsd6RMkjVDRZzb")
+            self.assertEqual(cfg["model"], "eleven_multilingual_v2")
+            self.assertEqual(cfg["elevenlabs_api_key"], "sk-test-key")
+
+        script = "Creepers fear cats.\nWait for the twist."
+        words = [
+            {"w": "Creepers", "t0": 0.0, "t1": 0.4},
+            {"w": "fear", "t0": 0.42, "t1": 0.65},
+            {"w": "cats.", "t0": 0.68, "t1": 1.0},
+            {"w": "Wait", "t0": 1.1, "t1": 1.3},
+            {"w": "for", "t0": 1.32, "t1": 1.45},
+            {"w": "the", "t0": 1.46, "t1": 1.55},
+            {"w": "twist.", "t0": 1.58, "t1": 2.0},
+        ]
+        summary = tts.summarize_script_timings(script, words)
+        self.assertEqual(len(summary), 2)
+        self.assertEqual(summary[0]["t0"], 0.0)
+        self.assertEqual(summary[0]["t1"], 1.0)
+        self.assertEqual(summary[0]["ticks"], 20)
+        self.assertEqual(summary[1]["t0"], 1.1)
+        self.assertEqual(summary[1]["t1"], 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()

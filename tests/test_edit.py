@@ -157,6 +157,55 @@ class TestWordsJsonAndPhraseTime(unittest.TestCase):
             whisper_mock.assert_not_called()
             self.assertIn("no recording for scene scene1", str(ctx.exception))
 
+    def test_preflight_validates_graphics_before_running_ffmpeg(self) -> None:
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow not installed in system Python")
+
+        with tempfile.TemporaryDirectory() as td:
+            here = Path(td)
+            sc_dir = here / "scenes" / "s1"
+            sc_dir.mkdir(parents=True)
+            (sc_dir / "cam.mp4").write_bytes(b"fake")
+            (sc_dir / "log.json").write_text(
+                json.dumps({
+                    "origin": [0, 0, 0],
+                    "lead": 20,
+                    "length": 60,
+                    "player": {"columns": ["t", "rec"], "rows": [[0, 20], [60, 80]]},
+                    "entities": {},
+                    "events": [{"t": 0, "rec": 20, "name": "start"}],
+                }),
+                encoding="utf-8",
+            )
+            words = [{"w": "hello", "t0": 0.0, "t1": 0.4}, {"w": "world", "t0": 0.5, "t1": 0.9}]
+            cfg = {
+                "voice": "voice.wav",
+                "words": words,
+                "shots": [{"at": 0, "src": "s1/cam", "start": 0}],
+                "graphics": [{"kind": "text", "text": "HI", "at": "missing phrase", "dur": 1.0}],
+            }
+            with (
+                mock.patch("edit.dur", return_value=2.0),
+                mock.patch("edit.font_sheet", return_value=mock.Mock()),
+                mock.patch("edit.run") as ffmpeg_mock,
+            ):
+                with self.assertRaises(SystemExit) as ctx:
+                    edit.build(cfg, here, here / "voice.wav", here / "out.mp4", here / "scenes", td)
+            self.assertIn("missing phrase", str(ctx.exception))
+            ffmpeg_mock.assert_not_called()
+
+            # Valid config with check_only=True should succeed without running ffmpeg
+            cfg["graphics"][0]["at"] = "hello"
+            with (
+                mock.patch("edit.dur", return_value=2.0),
+                mock.patch("edit.font_sheet", return_value=mock.Mock()),
+                mock.patch("edit.run") as ffmpeg_mock,
+            ):
+                edit.build(cfg, here, here / "voice.wav", here / "out.mp4", here / "scenes", td, check_only=True)
+            ffmpeg_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

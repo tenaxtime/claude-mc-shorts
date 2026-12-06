@@ -30,7 +30,7 @@ On Windows, use `python` instead of `python3`.
 | `edge` (default) | Cloud (free) | No | Yes (`WordBoundary`) | `python3 engine/tools/tts.py setup --provider edge` |
 | `kokoro` | Local neural | No | No (uses Whisper in `edit.py`) | `python3 engine/tools/tts.py setup --provider kokoro` |
 | `piper` | Local ultra-light | No | No (uses Whisper in `edit.py`) | `python3 engine/tools/tts.py setup --provider piper` |
-| `elevenlabs` | Cloud premium | `ELEVENLABS_API_KEY` | Yes (`/with-timestamps`) | None (stdlib `urllib.request`) |
+| `elevenlabs` | Cloud premium | `ELEVENLABS_API_KEY` | Yes (`/with-timestamps`) | `python3 engine/tools/tts.py setup --provider elevenlabs --api-key <KEY> --set-default` |
 | `openai` | Cloud or local API | `OPENAI_API_KEY` (optional for local) | No (uses Whisper in `edit.py`) | None (stdlib `urllib.request`) |
 | `custom` | Any shell CLI | No | Optional (`{words_file}`) | None |
 | `file` | Your own WAV/MP3 | No | Optional | None |
@@ -40,7 +40,7 @@ On Windows, use `python` instead of `python3`.
 - **`edge`**: Default voice `en-US-AndrewNeural` (or try `en-US-ChristopherNeural`, `en-US-GuyNeural`, `en-US-AriaNeural`). Supports `--speed` (e.g. `1.1`), `--rate` (e.g. `+15%`), and `--pitch` (e.g. `+0Hz`).
 - **`kokoro`**: Uses `kokoro-onnx` and auto-downloads `kokoro-v1.0.onnx` + `voices-v1.0.bin` into `engine/models/tts/kokoro/`. Default voice `af_heart` (also `am_adam`, `am_michael`, `am_fenrir`).
 - **`piper`**: Uses `piper-tts` and auto-downloads `<voice>.onnx` + `.onnx.json` into `engine/models/tts/piper/`. Default voice `en_US-lessac-medium`.
-- **`elevenlabs`**: Uses `ELEVENLABS_API_KEY`. Calls `/v1/text-to-speech/{voice_id}/with-timestamps` by default so `words.json` is generated from character alignments.
+- **`elevenlabs`**: Uses `ELEVENLABS_API_KEY` (env var or `tts.json`). Run `python3 engine/tools/tts.py setup --provider elevenlabs --api-key <KEY> --set-default` to verify the key and save it as your default in `~/.config/mc-shorts/tts.json` (with `0600` permissions on Linux/macOS). Calls `/v1/text-to-speech/{voice_id}/with-timestamps` by default so `words.json` is generated from character alignments. Accepts either a voice ID (`JBFqnCBsd6RMkjVDRZzb`) or a voice name (`George`, `Adam`, `Josh`, `Sarah`, `Rachel`, or any voice name in your account); `speed` is clamped to ElevenLabs' `[0.7, 1.2]` range.
 - **`openai`**: Works with `https://api.openai.com/v1` and any OpenAI-compatible local server (Kokoro-FastAPI, Speaches, Orpheus, LocalAI) via `OPENAI_TTS_BASE_URL` (trailing `/v1` optional; `OPENAI_API_KEY` optional for local servers).
 - **`custom`**: Runs a command template using `{text_file}`, `{text}`, `{out_file}`, `{voice}`, `{speed}`, and `{words_file}`.
 - **`file`**: Validates and normalizes a user-recorded WAV/MP3 (`tts.py speak recording.mp3 --provider file --out voice.wav`).

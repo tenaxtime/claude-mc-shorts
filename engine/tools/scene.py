@@ -343,7 +343,10 @@ def setup(_args):
         if tts_script.exists():
             py_bin = str(_pyenv.PY if _pyenv.PY.exists() else sys.executable)
             say(f"tts: setting up provider '{tts_provider}' ...")
-            r = subprocess.run([py_bin, str(tts_script), "setup", "--provider", tts_provider])
+            tts_cmd = [py_bin, str(tts_script), "setup", "--provider", tts_provider]
+            if getattr(_args, "set_tts_default", False):
+                tts_cmd.append("--set-default")
+            r = subprocess.run(tts_cmd)
             if r.returncode != 0:
                 raise SystemExit(f"tts: setup failed for provider '{tts_provider}' (exit {r.returncode})")
         else:
@@ -800,6 +803,8 @@ def _build_launch_cmd_and_env(java_dir, username, headless=False):
 
 def start(args=None, quiet=False, username="Actor", looks="", shaders=False, headless=False):
     use_headless = bool(headless or getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS"))
+    if use_headless and not LINUX and not quiet:
+        say(f"note: --headless uses xvfb-run on Linux only; opening normal window on {platform.system()}")
     state_file = ENGINE / "game.json"
     want = {"username": username, "looks": looks, "shaders": shaders, "headless": use_headless}
     if game_running():
@@ -994,34 +999,110 @@ def contact_sheets(gout, dest, d):
         "they should be. Fix cameras in out/<name>/cameras.json and --preview again; real export only once they're right.")
 
 
-def run(args):
+def load_plans(plan_paths, write_expanded=True):
+    """Read and expand a list of plan JSON paths into [(path, name, dict), ...]."""
     plans = []
-    for p in args.plans:
-        path = Path(p).resolve()
+    for p in plan_paths:
+        orig_path = Path(p).resolve()
         try:
-            d = json.loads(path.read_text())
+            d = json.loads(orig_path.read_text(encoding="utf-8"))
         except Exception as e:
             raise SystemExit(f"can't read plan {p}: {e}")
-        if d.get("visuals") or any("move" in c for c in d.get("cameras", [])):   # ready-made visuals + camera moves (tools/visuals.py, tools/moves.py)
+        if not isinstance(d, dict):
+            raise SystemExit(f"plan {p} must be a JSON object")
+        path = orig_path
+        if d.get("visuals") or any("move" in c for c in d.get("cameras", []) if isinstance(c, dict)):
             sys.path.insert(0, str(ROOT / "tools"))
             import visuals
-            d = visuals.expand(d)
-            exp = ENGINE / "expanded"
-            exp.mkdir(parents=True, exist_ok=True)
+            try:
+                d = visuals.expand(d)
+            except Exception as e:
+                raise SystemExit(f"plan {p}: failed expanding visuals/moves: {e}")
             # looks paths stay relative to the original plan's folder
             if d.get("looks"):
                 lk = dict(d["looks"])
                 for key in ("skin",):
                     if lk.get(key):
-                        lk[key] = str((path.parent / lk[key]).resolve())
+                        lk[key] = str((orig_path.parent / lk[key]).resolve())
                 if lk.get("people"):
-                    lk["people"] = {k: str((path.parent / (v["skin"] if isinstance(v, dict) else v)).resolve()) for k, v in lk["people"].items()}
+                    lk["people"] = {k: str((orig_path.parent / (v["skin"] if isinstance(v, dict) else v)).resolve()) for k, v in lk["people"].items()}
                 if lk.get("textures"):
-                    lk["textures"] = {k: str((path.parent / v).resolve()) for k, v in lk["textures"].items()}
+                    lk["textures"] = {k: str((orig_path.parent / v).resolve()) for k, v in lk["textures"].items()}
                 d["looks"] = lk
-            path = exp / path.name
-            path.write_text(json.dumps(d, indent=1))
-        plans.append((path, d.get("name") or path.stem, d))
+            if write_expanded:
+                exp = ENGINE / "expanded"
+                exp.mkdir(parents=True, exist_ok=True)
+                path = exp / orig_path.name
+                path.write_text(json.dumps(d, indent=1), encoding="utf-8")
+        plans.append((path, d.get("name") or orig_path.stem, d))
+    return plans
+
+
+def validate_plans(plans):
+    """Fast pre-flight validation of expanded plans before starting Minecraft."""
+    errors = []
+    for path, name, d in plans:
+        label = f"{name} ({path.name})"
+        length = d.get("length")
+        if not isinstance(length, (int, float)) or length <= 0:
+            errors.append(f"{label}: 'length' must be a positive number of ticks")
+        watch_set = {str(w).replace("minecraft:", "") for w in (d.get("watch") or [])}
+        cams = d.get("cameras") or []
+        if not isinstance(cams, list):
+            errors.append(f"{label}: 'cameras' must be a list")
+            cams = []
+        seen_cams = set()
+        for idx, c in enumerate(cams):
+            if not isinstance(c, dict):
+                errors.append(f"{label}: camera #{idx + 1} must be an object")
+                continue
+            cname = c.get("name")
+            if not cname or not isinstance(cname, str):
+                errors.append(f"{label}: camera #{idx + 1} is missing 'name'")
+            elif cname in seen_cams:
+                errors.append(f"{label}: duplicate camera name '{cname}'")
+            else:
+                seen_cams.add(cname)
+            if "from" in c and "to" in c and c["from"] >= c["to"]:
+                errors.append(f"{label}: camera '{cname or idx + 1}' has from ({c['from']}) >= to ({c['to']})")
+            has_spec = any(k in c for k in ("frame", "move", "keys", "pov")) or ("pos" in c and "look" in c)
+            if not has_spec:
+                errors.append(f"{label}: camera '{cname or idx + 1}' needs frame, move, keys, pov, or pos+look")
+            if "frame" in c and isinstance(c["frame"], dict):
+                for subj in c["frame"].get("subjects") or []:
+                    if isinstance(subj, str) and subj != "player":
+                        base = subj.split("#", 1)[0].replace("minecraft:", "")
+                        if base not in watch_set:
+                            errors.append(
+                                f"{label}: camera '{cname or idx + 1}' frames '{subj}' which is not in \"watch\""
+                            )
+        lk = d.get("looks") or {}
+        base = path.parent
+        if lk.get("skin") and not (base / lk["skin"]).resolve().exists():
+            errors.append(f"{label}: looks.skin not found: {lk['skin']}")
+        for pid, pv in (lk.get("people") or {}).items():
+            pfile = pv["skin"] if isinstance(pv, dict) else pv
+            if not (base / pfile).resolve().exists():
+                errors.append(f"{label}: looks.people['{pid}'] skin not found: {pfile}")
+        for tex, f in (lk.get("textures") or {}).items():
+            if not (base / f).resolve().exists():
+                errors.append(f"{label}: looks.textures['{tex}'] not found: {f}")
+    if errors:
+        raise SystemExit("plan validation failed:\n  " + "\n  ".join(errors))
+
+
+def check(args):
+    plans = load_plans(args.plans, write_expanded=False)
+    validate_plans(plans)
+    for path, name, d in plans:
+        cams = len(d.get("cameras") or [])
+        say(f"OK {name}: length={d.get('length')}t ({d.get('length', 0) / 20:.1f}s), cameras={cams}, watch={d.get('watch') or []}")
+    return 0
+
+
+def run(args):
+    plans = load_plans(args.plans, write_expanded=True)
+    validate_plans(plans)
     out_root = Path(args.out).resolve() if args.out else ROOT / "out"
     started_here = not game_running()
     username, looks = build_looks(plans)
@@ -1149,7 +1230,10 @@ def main():
     su.add_argument("--shaders", action="store_true", help="also download Iris, Sodium and a free shader pack")
     su.add_argument("--whisper", action="store_true", help="also download the speech-to-text model for word timings")
     su.add_argument("--tts", default="edge", help="TTS provider to set up (default: edge; 'none' to skip)")
+    su.add_argument("--set-tts-default", action="store_true", help="save --tts provider as default in user tts.json")
     sub.add_parser("doctor")
+    ck = sub.add_parser("check", help="fast offline validation of plan JSONs before launching Minecraft")
+    ck.add_argument("plans", nargs="+")
     s = sub.add_parser("start")
     s.add_argument("--wait-lock", type=int, default=0)
     s.add_argument("--headless", action="store_true", help="run in a virtual X11 display (xvfb-run) on Linux")
@@ -1167,7 +1251,7 @@ def main():
     r.add_argument("--out", help="where results go (default: out/ in this project)")
     r.add_argument("--headless", action="store_true", help="run in a virtual X11 display (xvfb-run) on Linux")
     a = ap.parse_args()
-    rc = {"setup": setup, "doctor": doctor, "start": start, "stop": stop, "status": status, "run": run}[a.cmd](a)
+    rc = {"setup": setup, "doctor": doctor, "check": check, "start": start, "stop": stop, "status": status, "run": run}[a.cmd](a)
     sys.exit(rc or 0)
 
 

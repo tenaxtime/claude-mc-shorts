@@ -619,6 +619,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("edit_json", help="path to edit.json")
     ap.add_argument("--mc-dir", help="path to a Minecraft installation directory (overrides MC_DIR)")
+    ap.add_argument("--check", action="store_true", help="validate phrases, scenes, events and assets without rendering")
     args = ap.parse_args()
     if args.mc_dir:
         os.environ["MC_DIR"] = str(Path(args.mc_dir).expanduser().resolve())
@@ -631,12 +632,12 @@ def main():
     scenes_dir = (here / cfg["scenes"]) if cfg.get("scenes") else ROOT / "out"
     tmp = tempfile.mkdtemp(prefix="edit-")
     try:
-        build(cfg, here, voice, out, scenes_dir, tmp)
+        build(cfg, here, voice, out, scenes_dir, tmp, check_only=args.check)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def build(cfg, here, voice, out, scenes_dir, tmp):
+def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
     from PIL import Image
     # words
     if isinstance(cfg.get("words"), list):
@@ -671,7 +672,8 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
             scenes[name] = Scene(f)
         return scenes[name]
 
-    parts = []
+    # Pre-flight validation: resolve every scene, camera MP4, event anchor, graphic, and sound BEFORE encoding
+    resolved_shots = []
     for k, s in enumerate(shots):
         d = (shots[k + 1]["t"] if k + 1 < len(shots) else total) - s["t"]
         sc_name, cam = s["src"].split("/", 1)
@@ -679,8 +681,57 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
         src = sc.dir / f"{cam}.mp4"
         if not src.exists():
             sys.exit(f"no video {src} (was the camera exported?)")
-        speed = float(s.get("speed", 1.0))
         ss = max(0.0, sc.seconds(cam, s.get("start", 0)))
+        split_ss = None
+        if s.get("split"):
+            sp = s["split"]
+            ssc_name, scam = sp["src"].split("/", 1)
+            ssc = scene(ssc_name)
+            split_src = ssc.dir / f"{scam}.mp4"
+            if not split_src.exists():
+                sys.exit(f"no video {split_src} (was the camera exported?)")
+            split_ss = max(0.0, ssc.seconds(scam, sp.get("start", s.get("start", 0))))
+        band_ss = None
+        if s.get("band"):
+            bsc_name, bcam = s["band"].split("/", 1)
+            bsc = scene(bsc_name)
+            band_src = bsc.dir / f"{bcam}.mp4"
+            if not band_src.exists():
+                sys.exit(f"no video {band_src} (was the camera exported?)")
+            band_ss = max(0.0, bsc.seconds(bcam, s.get("start", 0)))
+        resolved_shots.append((d, sc, cam, src, ss, split_ss, band_ss))
+
+    cc = cfg.get("captions", {})
+    style = cc.get("style", "minecraft")
+    gfx = cfg.get("graphics", [])
+    sheet = font_sheet() if (style == "minecraft" or gfx) else None
+    if gfx and sheet is None:
+        sys.exit("graphics require the Minecraft font (start the game once or pass --mc-dir)")
+    resolved_gfx = []
+    for g in gfx:
+        t0 = float(g["at"]) if isinstance(g["at"], (int, float)) else phrase_time(words, g["at"]) + float(g.get("offset", 0))
+        if "until" in g:
+            t1 = float(g["until"]) if isinstance(g["until"], (int, float)) else phrase_time(words, g["until"]) - CUT_LEAD
+        else:
+            t1 = t0 + float(g.get("dur", 2.0))
+        if t1 <= t0:
+            sys.exit(f"graphic '{g.get('kind', 'text')}' has end ({t1:.2f}s) <= start ({t0:.2f}s)")
+        resolved_gfx.append((g, t0, t1))
+
+    resolved_sounds = []
+    for sd in cfg.get("sounds", []):
+        at = sd["at"]
+        t = float(at) if isinstance(at, (int, float)) else phrase_time(words, at)
+        resolved_sounds.append((sd, t))
+
+    if check_only:
+        print(f"edit check OK: {len(shots)} shots, {len(resolved_gfx)} graphics, {len(resolved_sounds)} sounds, {total:.2f} s")
+        return
+
+    parts = []
+    for k, s in enumerate(shots):
+        d, sc, cam, src, ss, sss, bss = resolved_shots[k]
+        speed = float(s.get("speed", 1.0))
         pov = sc.cams.get(cam, {}).get("pov", False)
         ins = ["-ss", f"{ss:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(src)]
         top = ("crop=1080:1920:270:960," if pov and sc.cams.get(cam, {}).get("width") == 1620 else "") + f"scale={W}:{H},setsar=1,setpts=(PTS-STARTPTS)/{speed},fps={FPS}"
@@ -694,7 +745,6 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
             sp = s["split"]
             ssc_name, scam = sp["src"].split("/", 1)
             ssc = scene(ssc_name)
-            sss = max(0.0, ssc.seconds(scam, sp.get("start", s.get("start", 0))))
             ins += ["-ss", f"{sss:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(ssc.dir / f"{scam}.mp4")]
             ni = len([x for x in ins if x == "-i"]) - 1
             fc += (f";[top]crop=540:1920:270:0[ta];[{ni}:v]scale={W}:{H},setsar=1,setpts=(PTS-STARTPTS)/{speed},fps={FPS},crop=540:1920:270:0[tb]"
@@ -703,7 +753,6 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
         if s.get("band"):
             bsc_name, bcam = s["band"].split("/", 1)
             bsc = scene(bsc_name)
-            bss = max(0.0, bsc.seconds(bcam, s.get("start", 0)))
             ins += ["-ss", f"{bss:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(bsc.dir / f"{bcam}.mp4")]
             # the real HUD from a 1620x2880 first-person export (HUD at 5x): hearts, XP bar and level, hotbar; doubled
             bi = len([x for x in ins if x == "-i"]) - 1
@@ -745,9 +794,7 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
             joined = o
 
     # captions
-    cc = cfg.get("captions", {})
-    style, keys, ycap, maxw = cc.get("style", "minecraft"), {norm(k): v for k, v in cc.get("keywords", {}).items()}, cc.get("y", 1150), cc.get("max_words", 3)
-    sheet = font_sheet() if style == "minecraft" else None
+    keys, ycap, maxw = {norm(k): v for k, v in cc.get("keywords", {}).items()}, cc.get("y", 1150), cc.get("max_words", 3)
     if style == "minecraft" and sheet is None:
         print("note: Minecraft font not found (start the game once or pass --mc-dir); using plain captions")
         style = "plain"
@@ -798,17 +845,8 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
             fx_windows.append([round(s["t"] + float(st), 3), round(s["t"] + float(st) + 0.9, 3), "shake"])
         for pt in s.get("punch", []):
             fx_windows.append([round(s["t"] + float(pt), 3), round(s["t"] + float(pt) + 0.6, 3), "punch"])
-    if gfx:
-        if sheet is None:
-            sheet = font_sheet()
-        if sheet is None:
-            sys.exit("graphics require the Minecraft font (start the game once or pass --mc-dir)")
-        for gi, g in enumerate(gfx):
-            t0 = float(g["at"]) if isinstance(g["at"], (int, float)) else phrase_time(words, g["at"]) + float(g.get("offset", 0))
-            if "until" in g:
-                t1 = float(g["until"]) if isinstance(g["until"], (int, float)) else phrase_time(words, g["until"]) - CUT_LEAD
-            else:
-                t1 = t0 + float(g.get("dur", 2.0))
+    if resolved_gfx:
+        for gi, (g, t0, t1) in enumerate(resolved_gfx):
             mov = render_graphic(g, sheet, t1 - t0, Path(tmp) / f"g{gi}")
             o = Path(tmp) / f"gv{gi}.mp4"
             run(["ffmpeg", "-v", "error", "-y", "-i", str(cur_v), "-itsoffset", f"{t0:.3f}", "-i", str(mov), "-filter_complex",
@@ -816,7 +854,7 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
                  "-pix_fmt", "yuv420p", "-c:a", "copy", str(o)])
             cur_v = o
             if g.get("kind") == "death_screen" and g.get("click", True):
-                cfg.setdefault("sounds", []).append({"at": t0 + 0.58, "sound": "click", "vol": 0.9})
+                resolved_sounds.append(({"at": t0 + 0.58, "sound": "click", "vol": 0.9}, t0 + 0.58))
             if g.get("kind") in ("iris", "flash", "death_screen"):   # whole-picture effects: the smoothness check skips them
                 fx_windows.append([round(t0, 3), round(t1, 3), g["kind"]])
             print(f"graphic {gi + 1}: {g.get('kind', 'text')} {t0:.2f}-{t1:.2f} s")
@@ -843,9 +881,7 @@ def build(cfg, here, voice, out, scenes_dir, tmp):
     named = {"whoosh": lambda: whoosh, "pop": lambda: pop, "click": lambda: game_sound("random/click", tmp),
              "levelup": lambda: game_sound("random/levelup", tmp), "orb": lambda: game_sound("random/orb", tmp),
              "hit": lambda: game_sound("damage/hit1", tmp), "explode": lambda: game_sound("random/explode1", tmp)}
-    for sd in cfg.get("sounds", []):
-        at = sd["at"]
-        t = float(at) if isinstance(at, (int, float)) else phrase_time(words, at)
+    for sd, t in resolved_sounds:
         src = named[sd["sound"]]() if sd["sound"] in named else here / sd["sound"]
         if src is None or not Path(src).exists():
             print(f"note: sound {sd['sound']} not found, skipped")

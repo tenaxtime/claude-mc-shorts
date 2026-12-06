@@ -291,12 +291,27 @@ def _is_progress_line(line: str) -> bool:
     )
 
 
+def _save_tts_api_key(skill_dir: Path, provider: str, api_key: str, set_default: bool = True) -> None:
+    """Persist an API key entered during setup into ~/.config/mc-shorts/tts.json."""
+    tools_dir = skill_dir / "engine" / "tools"
+    if not (tools_dir / "tts.py").is_file():
+        return
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+    import tts  # type: ignore[import-not-found]
+
+    saved = tts.save_user_config(provider=provider, api_key=api_key, set_default=set_default)
+    print(f"Saved {provider} config to {saved}")
+
+
 def _run_setup_and_doctor(
     skill_dir: Path,
     tts_provider: str,
     shaders: bool,
     whisper: bool,
     verbose: bool = False,
+    set_tts_default: bool = False,
+    tts_api_key: str = "",
 ) -> int:
     scene_py = skill_dir / "engine" / "tools" / "scene.py"
     if not scene_py.exists():
@@ -316,12 +331,18 @@ def _run_setup_and_doctor(
         setup_cmd.append("--shaders")
     if tts_provider:
         setup_cmd.extend(["--tts", tts_provider])
+        if set_tts_default and tts_provider != "none":
+            setup_cmd.append("--set-tts-default")
 
     doctor_cmd = [sys.executable, str(scene_py), "doctor"]
+    child_env: Optional[dict[str, str]] = None
+    if tts_api_key and tts_provider in ("elevenlabs", "openai"):
+        env_var = "ELEVENLABS_API_KEY" if tts_provider == "elevenlabs" else "OPENAI_API_KEY"
+        child_env = dict(os.environ, **{env_var: tts_api_key})
 
     if verbose:
         print(f"\nRunning engine setup: {' '.join(setup_cmd)}")
-        rc = subprocess.call(setup_cmd)
+        rc = subprocess.call(setup_cmd, env=child_env)
         if rc != 0:
             print(
                 f"\nSetup exited with code {rc}. You can re-run it anytime with:\n"
@@ -330,8 +351,11 @@ def _run_setup_and_doctor(
             )
             return rc
 
+        if tts_api_key and tts_provider in ("elevenlabs", "openai"):
+            _save_tts_api_key(skill_dir, tts_provider, tts_api_key, set_default=set_tts_default)
+
         print(f"\nRunning environment check: {' '.join(doctor_cmd)}")
-        doc_rc = subprocess.call(doctor_cmd)
+        doc_rc = subprocess.call(doctor_cmd, env=child_env)
         if doc_rc != 0:
             print(
                 "\nSome checks reported missing items above. Follow the fix hints printed by doctor,\n"
@@ -342,12 +366,14 @@ def _run_setup_and_doctor(
 
     tts_note = f" (TTS: {tts_provider})" if tts_provider and tts_provider != "none" else ""
     print(f"\nSetting up Scene Engine{tts_note}...")
-    proc = subprocess.Popen(
-        setup_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    popen_kwargs: dict[str, object] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+    }
+    if child_env is not None:
+        popen_kwargs["env"] = child_env
+    proc = subprocess.Popen(setup_cmd, **popen_kwargs)  # type: ignore[arg-type]
     captured: list[str] = []
     shown: set[int] = set()
     assert proc.stdout is not None
@@ -369,10 +395,15 @@ def _run_setup_and_doctor(
             file=sys.stderr,
         )
         return rc
+    if tts_api_key and tts_provider in ("elevenlabs", "openai"):
+        _save_tts_api_key(skill_dir, tts_provider, tts_api_key, set_default=set_tts_default)
     print("Scene Engine setup: OK")
 
     print("Verifying environment...")
-    doc_res = subprocess.run(doctor_cmd, capture_output=True, text=True)
+    run_kwargs: dict[str, object] = {"capture_output": True, "text": True}
+    if child_env is not None:
+        run_kwargs["env"] = child_env
+    doc_res = subprocess.run(doctor_cmd, **run_kwargs)  # type: ignore[arg-type]
     if doc_res.returncode == 0:
         print("Environment check: OK")
     else:
@@ -484,6 +515,12 @@ def _prompt_interactive() -> dict[str, object]:
         else:
             print(f"Invalid TTS choice: {raw_tts!r}. Enter 1-6 or a provider name.")
 
+    tts_api_key = ""
+    if tts_in in ("elevenlabs", "openai"):
+        env_var = "ELEVENLABS_API_KEY" if tts_in == "elevenlabs" else "OPENAI_API_KEY"
+        if not os.environ.get(env_var):
+            tts_api_key = input(f"{env_var} (optional, Enter to skip and set env var later): ").strip()
+
     return {
         "targets": targets,
         "custom_dir": custom_dir,
@@ -491,6 +528,7 @@ def _prompt_interactive() -> dict[str, object]:
         "scope": scope,
         "mode": mode,
         "tts": tts_in,
+        "tts_api_key": tts_api_key,
     }
 
 
@@ -611,6 +649,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         scope = str(choices["scope"])
         mode = str(choices["mode"])
         tts_provider = str(choices["tts"])
+        tts_api_key = str(choices.get("tts_api_key") or "")
+        set_tts_default = tts_provider != "none"
     else:
         targets = []
         if args.all:
@@ -628,6 +668,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         scope = args.scope
         mode = args.mode
         tts_provider = args.tts
+        tts_api_key = ""
+        raw_argv = argv if argv is not None else sys.argv[1:]
+        set_tts_default = any(a == "--tts" or a.startswith("--tts=") for a in raw_argv) and tts_provider != "none"
 
     try:
         resolved = resolve_targets(
@@ -667,6 +710,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             shaders=not args.no_shaders,
             whisper=not args.no_whisper,
             verbose=args.verbose,
+            set_tts_default=set_tts_default,
+            tts_api_key=tts_api_key,
         )
         if rc != 0:
             final_rc = rc

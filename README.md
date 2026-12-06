@@ -71,7 +71,7 @@ Useful installer flags:
 | **`edge`** *(default)* | Cloud (Microsoft Edge) | **No (Free)** | Native | `python3 engine/tools/tts.py setup --provider edge` |
 | **`kokoro`** | Local neural | **No (Offline)** | Whisper fallback | `python3 engine/tools/tts.py setup --provider kokoro` |
 | **`piper`** | Ultra-light local | **No (Offline)** | Whisper fallback | `python3 engine/tools/tts.py setup --provider piper` |
-| **`elevenlabs`** | Cloud | `ELEVENLABS_API_KEY` | Native | `python3 engine/tools/tts.py setup --provider elevenlabs` |
+| **`elevenlabs`** | Cloud | `ELEVENLABS_API_KEY` | Native | `python3 engine/tools/tts.py setup --provider elevenlabs --api-key <KEY> --set-default` |
 | **`openai`** | Cloud / OpenAI-compatible | `OPENAI_API_KEY` | Whisper fallback | `python3 engine/tools/tts.py setup --provider openai` |
 | **`custom`** | Any shell command | Optional | Optional `{words_file}` | Set `"command"` in `tts.json` or `MC_SHORTS_TTS_COMMAND` |
 | **`file`** | Bring your own WAV/MP3 | No | Whisper fallback | `python3 engine/tools/tts.py speak my_voice.wav --provider file --out voice.wav` |
@@ -107,7 +107,7 @@ Linux is a first-class supported platform, both on desktop (X11/Wayland) and on 
 - **Nix:** `nix-env -iA nixpkgs.ffmpeg nixpkgs.xvfb-run`
 
 ### Headless & Wayland Notes
-- **Headless / SSH:** Pass `--headless` to `scene.py start` or `scene.py run` (or set `SCENE_HEADLESS=1`). `scene.py` automatically wraps Gradle/Minecraft in `xvfb-run`, unsets `WAYLAND_DISPLAY`, and enables `LIBGL_ALWAYS_SOFTWARE=1` + `SCENE_ENCODER=libx264` when no hardware GPU (`/dev/dri/renderD*` or `/dev/dri/card*`) is detected.
+- **Headless / SSH:** Pass `--headless` to `scene.py start` or `scene.py run` (or set `SCENE_HEADLESS=1`). On Linux, `scene.py` automatically wraps Gradle/Minecraft in `xvfb-run`, unsets `WAYLAND_DISPLAY`, and enables `LIBGL_ALWAYS_SOFTWARE=1` + `SCENE_ENCODER=libopenh264` when headless or when no hardware GPU (`/dev/dri/renderD*` or `/dev/dri/card*`) is detected. (On macOS/Windows, Minecraft always opens a desktop window.)
 - **Wayland:** Works out of the box; if you run into GLFW window issues, use `--headless` to force Xvfb X11.
 
 ---

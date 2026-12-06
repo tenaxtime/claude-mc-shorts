@@ -285,6 +285,16 @@ class TestInteractivePrompt(unittest.TestCase):
             self.assertNotIn("java: OK", joined)
             self.assertNotIn("[OK  ] Python 3.12", joined)
 
+    def test_interactive_elevenlabs_prompts_api_key_and_sets_default(self) -> None:
+        answers = iter(["1", "global", "symlink", "4", "sk-eleven-secret"])
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)),
+        ):
+            choices = install._prompt_interactive()
+        self.assertEqual(choices["tts"], "elevenlabs")
+        self.assertEqual(choices["tts_api_key"], "sk-eleven-secret")
+
 
 if __name__ == "__main__":
     unittest.main()

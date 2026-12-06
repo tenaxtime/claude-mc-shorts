@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -14,6 +16,9 @@ from .base import TTSError, TTSProvider, TTSResult, sanitize_words, urlopen_ssl
 DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb"  # George
 DEFAULT_MODEL = "eleven_multilingual_v2"
 API_BASE = "https://api.elevenlabs.io/v1"
+MIN_SPEED = 0.7
+MAX_SPEED = 1.2
+_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{15,32}$")
 
 POPULAR_VOICES = [
     {"id": "JBFqnCBsd6RMkjVDRZzb", "name": "George (warm storyteller)", "language": "en", "gender": "Male"},
@@ -75,13 +80,78 @@ class ElevenLabsTTSProvider(TTSProvider):
             or ""
         ).strip()
 
+    def _fetch_voices(self, api_key: str) -> list[dict[str, Any]]:
+        req = urllib.request.Request(
+            f"{API_BASE}/voices",
+            headers={"xi-api-key": api_key, "Accept": "application/json", "User-Agent": "mc-shorts-tts"},
+        )
+        with urlopen_ssl(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return list(data.get("voices", []))
+
+    def verify_api_key(self, api_key: str) -> None:
+        """Verify an ElevenLabs API key against /v1/user (falling back to /v1/voices for scoped keys)."""
+        for endpoint in (f"{API_BASE}/user", f"{API_BASE}/voices"):
+            req = urllib.request.Request(
+                endpoint,
+                headers={"xi-api-key": api_key, "Accept": "application/json", "User-Agent": "mc-shorts-tts"},
+            )
+            try:
+                with urlopen_ssl(req, timeout=20) as resp:
+                    resp.read()
+                return
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+                if exc.code == 401:
+                    raise TTSError(f"ElevenLabs API key rejected (HTTP 401): {detail}") from exc
+                if exc.code == 403 and endpoint.endswith("/user"):
+                    continue
+                raise TTSError(f"ElevenLabs API verification error {exc.code}: {detail}") from exc
+            except Exception as exc:
+                raise TTSError(f"ElevenLabs API verification failed: {exc}") from exc
+
+    def resolve_voice_id(self, voice: str | None, api_key: str = "") -> str:
+        """Resolve a voice name (e.g. 'George') or ID to an ElevenLabs voice_id."""
+        raw = str(voice or "").strip()
+        if not raw:
+            return DEFAULT_VOICE
+        low = raw.lower()
+        for pv in POPULAR_VOICES:
+            short_name = pv["name"].split(" (", 1)[0].strip().lower()
+            if raw == pv["id"] or low in (pv["name"].lower(), short_name):
+                return pv["id"]
+        if _VOICE_ID_RE.match(raw) or not api_key:
+            return raw
+        try:
+            for v in self._fetch_voices(api_key):
+                vid = str(v.get("voice_id", "")).strip()
+                vname = str(v.get("name", "")).strip()
+                if vid and (raw == vid or low == vname.lower() or low == vname.split(" - ", 1)[0].strip().lower()):
+                    return vid
+        except Exception:
+            pass
+        return raw
+
+    def setup(self, pyenv_python: Path | None = None, **opts: Any) -> None:
+        say = opts.get("say", print)
+        api_key = self._api_key(opts)
+        if not api_key:
+            say(
+                "tts: elevenlabs needs ELEVENLABS_API_KEY "
+                "(export ELEVENLABS_API_KEY=... or run: "
+                "python3 engine/tools/tts.py setup --provider elevenlabs --api-key <KEY> --set-default)"
+            )
+            return
+        self.verify_api_key(api_key)
+        say("tts: elevenlabs API key verified")
+
     def check_status(self, config: dict[str, Any] | None = None) -> tuple[bool, str, str]:
         cfg = config or {}
         if not self._api_key(cfg):
             return (
                 False,
                 "tts: elevenlabs missing ELEVENLABS_API_KEY",
-                "set ELEVENLABS_API_KEY or switch provider (e.g. 'edge') in tts.json",
+                "export ELEVENLABS_API_KEY=<KEY> or run: python3 engine/tools/tts.py setup --provider elevenlabs --api-key <KEY> --set-default",
             )
         voice = cfg.get("voice") or cfg.get("voice_id") or DEFAULT_VOICE
         return (True, f"tts: elevenlabs ({voice})", "")
@@ -100,7 +170,7 @@ class ElevenLabsTTSProvider(TTSProvider):
                 "ELEVENLABS_API_KEY is not set. Export ELEVENLABS_API_KEY or configure it in tts.json."
             )
 
-        voice_id = str(voice or opts.get("voice_id") or DEFAULT_VOICE).strip()
+        voice_id = self.resolve_voice_id(str(voice or opts.get("voice_id") or DEFAULT_VOICE), api_key=api_key)
         model_id = str(opts.get("model") or opts.get("model_id") or DEFAULT_MODEL).strip()
         with_timestamps = opts.get("with_timestamps", True)
 
@@ -109,8 +179,15 @@ class ElevenLabsTTSProvider(TTSProvider):
             "model_id": model_id,
         }
         voice_settings: dict[str, Any] = dict(opts.get("voice_settings") or {})
-        if abs(float(speed) - 1.0) > 1e-3:
-            voice_settings.setdefault("speed", float(speed))
+        spd = float(speed)
+        if abs(spd - 1.0) > 1e-3 and "speed" not in voice_settings:
+            clamped = max(MIN_SPEED, min(MAX_SPEED, spd))
+            if abs(clamped - spd) > 1e-3:
+                print(
+                    f"tts note: ElevenLabs speed {spd} clamped to [{MIN_SPEED}, {MAX_SPEED}] -> {clamped}",
+                    file=sys.stderr,
+                )
+            voice_settings["speed"] = clamped
         if voice_settings:
             payload["voice_settings"] = voice_settings
 
@@ -162,13 +239,8 @@ class ElevenLabsTTSProvider(TTSProvider):
         if not api_key:
             return list(POPULAR_VOICES)
 
-        req = urllib.request.Request(
-            f"{API_BASE}/voices",
-            headers={"xi-api-key": api_key, "Accept": "application/json", "User-Agent": "mc-shorts-tts"},
-        )
         try:
-            with urlopen_ssl(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            voices = self._fetch_voices(api_key)
             return [
                 {
                     "id": v.get("voice_id", ""),
@@ -176,7 +248,7 @@ class ElevenLabsTTSProvider(TTSProvider):
                     "language": (v.get("labels") or {}).get("accent", ""),
                     "gender": (v.get("labels") or {}).get("gender", ""),
                 }
-                for v in data.get("voices", [])
+                for v in voices
             ]
         except Exception:
             return list(POPULAR_VOICES)

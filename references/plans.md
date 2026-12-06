@@ -73,9 +73,13 @@ was, tick by tick, and every named moment). Full field list: `engine/README.md`.
 
 ## Recording
 ```bash
-python3 engine/tools/scene.py run plans/line03.json plans/line04.json [--headless]
+python3 engine/tools/scene.py check plans/*.json
+python3 engine/tools/scene.py run plans/*.json --preview --keep-open [--headless]
+python3 engine/tools/scene.py run plans/*.json --export [--headless]
 ```
 (Use `python` on Windows. No bought Minecraft account or external launcher is required—Fabric Loom auto-downloads an offline Minecraft sandbox on first run.)
+- `check` validates plan JSON, `visuals`, `watch`/`frame` subjects, camera definitions, and `looks` files in milliseconds before starting Minecraft.
+- Batch all plans together and pass `--keep-open` during `--preview` (and `--record` fact checks) so Gradle/Minecraft starts once instead of restarting per plan. Omit `--keep-open` on the final `--export` (or call `scene.py stop`) to close the game cleanly.
 - Runs every plan: record, timing check (retakes if the machine was too busy), camera export, frames. A few minutes per scene.
 - `--headless`: runs Minecraft inside a virtual display (`xvfb-run` on Linux) when there is no desktop display (headless Linux / SSH). Also supported on `python3 engine/tools/scene.py start [--wait-lock N] [--headless]`.
 - `--preview` = the framing check before any real export: no shaders, quarter size, 10 fps, into `out/<name>/preview/`

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +44,50 @@ def user_config_path(
     else:
         base = Path(env_map.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
     return base / "mc-shorts" / "tts.json"
+
+
+def save_user_config(
+    *,
+    provider: str | None = None,
+    voice: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    set_default: bool = False,
+    user_cfg_path: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    windows: bool | None = None,
+) -> Path:
+    """Update ~/.config/mc-shorts/tts.json cleanly without clobbering other provider settings."""
+    path = Path(user_cfg_path) if user_cfg_path is not None else user_config_path(env=env, windows=windows)
+    data = _load_json_config(path, required=False)
+    prov = (provider or data.get("provider") or DEFAULT_PROVIDER).strip().lower()
+    if set_default and provider:
+        data["provider"] = prov
+
+    providers_map = data.get("providers")
+    if not isinstance(providers_map, dict):
+        providers_map = {}
+    block = dict(providers_map.get(prov) or {})
+
+    if voice:
+        block["voice_id" if prov == "elevenlabs" else "voice"] = voice
+    if model:
+        block["model_id" if prov == "elevenlabs" else "model"] = model
+    if api_key:
+        block["api_key"] = api_key
+
+    if block:
+        providers_map[prov] = block
+        data["providers"] = providers_map
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if api_key and os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return path
 
 
 def _load_json_config(path: Path, required: bool = False) -> dict[str, Any]:
@@ -340,6 +385,69 @@ def doctor_info(config_path: Path | str | None = None) -> tuple[bool, str, str]:
         return (False, f"tts: error ({exc})", "run python3 engine/tools/tts.py setup --provider edge")
 
 
+def summarize_script_timings(script_text: str, words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Map each non-empty line of *script_text* to its start/end seconds and 20-tps ticks from *words*."""
+    lines = [ln.strip() for ln in script_text.splitlines() if ln.strip()]
+    if not lines or not words:
+        return []
+
+    def _toks(s: str) -> list[str]:
+        return [t for t in re.findall(r"[a-z0-9]+", s.lower()) if t]
+
+    word_norms = [_toks(str(w.get("w", ""))) for w in words]
+    # Flatten word indices -> token pairs only when needed; most words are 1 token.
+    flat_tokens: list[tuple[str, int]] = []
+    for wi, toks in enumerate(word_norms):
+        if toks:
+            for tok in toks:
+                flat_tokens.append((tok, wi))
+        else:
+            flat_tokens.append(("", wi))
+
+    out: list[dict[str, Any]] = []
+    pos = 0
+    n_tok = len(flat_tokens)
+    for idx, line in enumerate(lines, 1):
+        ltoks = _toks(line)
+        if not ltoks:
+            continue
+        first_wi: int | None = None
+        last_wi: int | None = None
+        for lt in ltoks:
+            # Look ahead slightly (up to 6 tokens) in case TTS split or merged a word/number.
+            matched_pos = None
+            for probe in range(pos, min(n_tok, pos + 6)):
+                if flat_tokens[probe][0] == lt:
+                    matched_pos = probe
+                    break
+            if matched_pos is not None:
+                wi = flat_tokens[matched_pos][1]
+                if first_wi is None:
+                    first_wi = wi
+                last_wi = wi
+                pos = matched_pos + 1
+            elif pos < n_tok:
+                wi = flat_tokens[pos][1]
+                if first_wi is None:
+                    first_wi = wi
+                last_wi = wi
+                pos += 1
+        if first_wi is None or last_wi is None:
+            continue
+        t0 = float(words[first_wi]["t0"])
+        t1 = float(words[last_wi]["t1"])
+        dur = max(0.0, t1 - t0)
+        out.append({
+            "line": idx,
+            "t0": round(t0, 2),
+            "t1": round(t1, 2),
+            "dur": round(dur, 2),
+            "ticks": max(1, round(dur * 20)),
+            "text": line,
+        })
+    return out
+
+
 def _cmd_speak(args: argparse.Namespace) -> int:
     cli_overrides = {
         "provider": args.provider,
@@ -355,6 +463,7 @@ def _cmd_speak(args: argparse.Namespace) -> int:
     cfg = resolve_config(cli_overrides=cli_overrides, config_path=args.config)
     provider_name = cfg["provider"]
 
+    is_script_file = False
     if provider_name == "file":
         raw_input = args.input_file or args.input or cfg.get("audio_file")
         if not raw_input:
@@ -371,6 +480,7 @@ def _cmd_speak(args: argparse.Namespace) -> int:
             if not in_path.is_file():
                 raise TTSError(f"script file not found: {in_path} (pass --text to synthesize a literal string)")
             text = in_path.read_text(encoding="utf-8").strip()
+            is_script_file = True
         if not text:
             raise TTSError("input text is empty")
 
@@ -388,6 +498,10 @@ def _cmd_speak(args: argparse.Namespace) -> int:
     elif args.words:
         msg += f" [note: provider '{info['provider']}' did not emit word timings; edit.py will use Whisper]"
     print(msg)
+    if is_script_file and info["words"] and "\n" in text:
+        for row in summarize_script_timings(text, info["words"]):
+            preview = row["text"] if len(row["text"]) <= 72 else row["text"][:69] + "..."
+            print(f"  L{row['line']:02d} [{row['t0']:5.2f}-{row['t1']:5.2f}s | {row['dur']:4.2f}s | {row['ticks']:3d}t] {preview}")
     return 0
 
 
@@ -439,12 +553,36 @@ def _cmd_test(args: argparse.Namespace) -> int:
 
 
 def _cmd_setup(args: argparse.Namespace) -> int:
+    cli_overrides: dict[str, Any] = {
+        "provider": args.provider,
+        "voice": args.voice,
+        "model": args.model,
+    }
     cfg = resolve_config(
-        cli_overrides={"provider": args.provider, "voice": args.voice},
+        cli_overrides=cli_overrides,
         config_path=args.config,
     )
+    if args.api_key:
+        if cfg["provider"] == "elevenlabs":
+            cfg["elevenlabs_api_key"] = args.api_key.strip()
+        elif cfg["provider"] == "openai":
+            cfg["openai_api_key"] = args.api_key.strip()
+        else:
+            cfg["api_key"] = args.api_key.strip()
+
     provider = get_provider(cfg["provider"])
     provider.setup(**cfg)
+
+    if args.set_default or args.api_key:
+        saved_path = save_user_config(
+            provider=cfg["provider"],
+            voice=args.voice,
+            model=args.model,
+            api_key=args.api_key.strip() if args.api_key else None,
+            set_default=bool(args.set_default),
+        )
+        print(f"saved TTS config: {saved_path}")
+
     ok, summary, hint = provider.check_status(cfg)
     if ok:
         print(f"setup OK: {summary}")
@@ -492,9 +630,12 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--config", help="path to tts.json config file")
     tp.add_argument("--no-trim", action="store_true", help="skip leading silence trim")
 
-    stp = sub.add_parser("setup", help="install provider Python deps into engine/pyenv/ and download models")
+    stp = sub.add_parser("setup", help="install provider Python deps into engine/pyenv/, verify API keys, and optionally save default config")
     stp.add_argument("--provider", choices=PROVIDER_NAMES, help="TTS provider to set up (default: edge)")
-    stp.add_argument("--voice", help="optional voice to pre-download (e.g. for piper)")
+    stp.add_argument("--voice", help="optional voice name or ID to pre-download or save as default")
+    stp.add_argument("--model", help="optional model ID to save in user tts.json (e.g. eleven_multilingual_v2)")
+    stp.add_argument("--api-key", help="optional API key to verify and save in user tts.json (elevenlabs/openai)")
+    stp.add_argument("--set-default", action="store_true", help="set this provider as the default in ~/.config/mc-shorts/tts.json")
     stp.add_argument("--config", help="path to tts.json config file")
 
     return ap

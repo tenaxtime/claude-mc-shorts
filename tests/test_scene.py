@@ -246,5 +246,31 @@ class TestHeadlessLaunch(unittest.TestCase):
             self.assertFalse(scene._env_truthy("SCENE_HEADLESS"))
 
 
+class TestPlanValidation(unittest.TestCase):
+    def test_validate_plans_catches_missing_watch_and_bad_camera(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "bad.json"
+            p.write_text(
+                '{"name": "bad", "length": 100, "cameras": ['
+                '{"name": "c1", "from": 0, "to": 60, "frame": {"subjects": ["player", "warden#1"]}}'
+                ']}',
+                encoding="utf-8",
+            )
+            plans = scene.load_plans([str(p)], write_expanded=False)
+            with self.assertRaises(SystemExit) as ctx:
+                scene.validate_plans(plans)
+            self.assertIn("warden#1", str(ctx.exception))
+            self.assertIn("watch", str(ctx.exception))
+
+            p.write_text(
+                '{"name": "ok", "length": 100, "watch": ["warden"], "cameras": ['
+                '{"name": "c1", "from": 0, "to": 60, "frame": {"subjects": ["player", "warden#1"]}}'
+                ']}',
+                encoding="utf-8",
+            )
+            plans_ok = scene.load_plans([str(p)], write_expanded=False)
+            scene.validate_plans(plans_ok)
+
+
 if __name__ == "__main__":
     unittest.main()

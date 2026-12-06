@@ -1,9 +1,9 @@
 # Step 8: Voice and edit
 
 ## The voice
-- **Autopilot default (free, zero-key):** generate `voice.wav` and `words.json` directly from `script.txt` using `tts.py` (see `references/tts.md` for all providers and options):
+- **Autopilot default (configured provider or free zero-key `edge`):** generate `voice.wav` and `words.json` directly from `script.txt` using `tts.py` (see `references/tts.md` for all providers and options). Omit `--provider` so user defaults (e.g. ElevenLabs in `tts.json`) are respected:
   ```bash
-  python3 engine/tools/tts.py speak script.txt --out voice.wav --words words.json --provider edge
+  python3 engine/tools/tts.py speak script.txt --out voice.wav --words words.json
   ```
   (Use `python` on Windows.)
 - **Other TTS providers & user recordings:** `tts.py speak` supports `--provider edge|kokoro|piper|elevenlabs|openai|custom|file` (`--voice ...`, `--speed ...`). List voices with `python3 engine/tools/tts.py voices --provider <name>` or install an optional provider with `python3 engine/tools/tts.py setup --provider <name>`.
