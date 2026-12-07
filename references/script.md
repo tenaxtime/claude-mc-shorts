@@ -63,7 +63,7 @@
 - Rarest/most: hook with the final number → climb from common to rare → the twist that's rarer than anyone guessed.
 - Myth bust: "You think X." → "Actually Y." → proof → the twist.
 
-## Part 3: Proofread (after `scripts/check_script.py` passes)
+## Part 3: Proofread (after `python3 scripts/check_script.py script.txt --wps 4.0` passes; `python` on Windows)
 Check by hand:
 1. **No two sentences in a row start with the same word**, and crutch words ("But", "So", "Now", "secretly",
    "actually") appear at most once or twice in the whole script.

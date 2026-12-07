@@ -1,0 +1,34 @@
+{
+  "provider": "edge",
+  "speed": 1.0,
+  "providers": {
+    "edge": {
+      "voice": "en-US-AndrewNeural",
+      "rate": "+0%",
+      "pitch": "+0Hz"
+    },
+    "kokoro": {
+      "voice": "af_heart",
+      "lang": "en-us"
+    },
+    "piper": {
+      "voice": "en_US-lessac-medium"
+    },
+    "elevenlabs": {
+      "voice_id": "JBFqnCBsd6RMkjVDRZzb",
+      "model_id": "eleven_multilingual_v2",
+      "with_timestamps": true
+    },
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "tts-1",
+      "voice": "alloy"
+    },
+    "custom": {
+      "command": "my-tts --text {text_file} --out {out_file} --voice {voice} --speed {speed}"
+    },
+    "file": {
+      "audio_file": "voice_raw.wav"
+    }
+  }
+}

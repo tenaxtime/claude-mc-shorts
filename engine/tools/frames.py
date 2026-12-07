@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 out = sys.argv[1]
 log = json.load(open(os.path.join(out, "log.json"), encoding="utf-8"))
@@ -26,11 +27,23 @@ if len(moments) > 150:   # a rig logs every block's in/landed/gone (1,000+ momen
         by_rec.setdefault(rec, (rec, t, name))
     moments = sorted(by_rec.values())
 os.makedirs(os.path.join(out, "frames"), exist_ok=True)
+tasks = []
 for mp4 in sorted(glob.glob(os.path.join(out, "*.mp4"))):
     cam = os.path.basename(mp4)[:-4]
     for rec, t, name in moments:
         sec = max(0.0, (rec - start) / 20.0)
         png = os.path.join(out, "frames", f"{cam}_t{t:03d}_{name.replace('#', '')}.png")
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{sec:.3f}", "-i", mp4, "-frames:v", "1",
-                        "-vf", "scale=540:-1", png], check=False)
-        print(png, f"({sec:.2f} s)")
+        tasks.append((mp4, sec, png))
+
+
+def _extract(task):
+    mp4, sec, png = task
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{sec:.3f}", "-i", mp4, "-frames:v", "1",
+                    "-vf", "scale=540:-1", png], check=False)
+    return f"{png} ({sec:.2f} s)"
+
+
+if tasks:
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as ex:
+        for line in ex.map(_extract, tasks):
+            print(line)

@@ -1,0 +1,276 @@
+"""Tests for engine/tools/scene.py (cross-platform Linux, macOS, Windows, and headless support)."""
+from __future__ import annotations
+
+import io
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = REPO_ROOT / "engine" / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import scene  # noqa: E402
+
+
+class TestJdkUrlAndOsDetection(unittest.TestCase):
+    def test_jdk_url_linux_mac_windows(self) -> None:
+        cases = [
+            ("Linux", "x86_64", "x64", "linux/x64"),
+            ("Linux", "aarch64", "aarch64", "linux/aarch64"),
+            ("Darwin", "arm64", "aarch64", "mac/aarch64"),
+            ("Darwin", "x86_64", "x64", "mac/x64"),
+            ("Windows", "AMD64", "x64", "windows/x64"),
+            ("Windows", "ARM64", "x64", "windows/x64"),
+        ]
+        for sys_name, machine, expected_arch, expected_seg in cases:
+            with (
+                mock.patch("scene.platform.system", return_value=sys_name),
+                mock.patch("scene.platform.machine", return_value=machine),
+            ):
+                arch, url = scene.jdk_url()
+                self.assertEqual(arch, expected_arch)
+                self.assertIn(f"/{expected_seg}/jdk/hotspot/normal/eclipse", url)
+
+
+class TestDoctorAcrossOsesAndDistros(unittest.TestCase):
+    def _run_doctor(
+        self,
+        *,
+        sys_name: str,
+        machine: str,
+        win: bool,
+        linux: bool,
+        which_map: dict[str, str | None],
+        env: dict[str, str],
+        dri: list[Path] | None = None,
+        tts_info: tuple[bool, str, str] = (True, "tts: edge (en-US-AndrewNeural)", ""),
+    ) -> tuple[int, str]:
+        buf = io.StringIO()
+        fake_root = Path(tempfile.mkdtemp(prefix="scene-doc-"))
+        (fake_root / "tools").mkdir(parents=True, exist_ok=True)
+        (fake_root / "gradlew.bat").write_text("@echo off\n", encoding="utf-8")
+        (fake_root / "gradlew").write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(fake_root / "gradlew", 0o755)
+
+        def fake_which(cmd: str) -> str | None:
+            return which_map.get(cmd)
+
+        fake_usage = mock.Mock(free=20 * 10**9)
+        with (
+            mock.patch.object(scene, "ROOT", fake_root),
+            mock.patch.object(scene, "RUN", fake_root / "run"),
+            mock.patch.object(scene, "LOCK", fake_root / "run" / ".game-lock"),
+            mock.patch.object(scene, "WIN", win),
+            mock.patch.object(scene, "LINUX", linux),
+            mock.patch.object(scene, "PYCMD", "python" if win else "python3"),
+            mock.patch("scene.platform.system", return_value=sys_name),
+            mock.patch("scene.platform.machine", return_value=machine),
+            mock.patch("scene.java_home", return_value=None),
+            mock.patch("scene.flashback_jar", return_value=None),
+            mock.patch("scene.whisper_cli", return_value=None),
+            mock.patch("scene.game_running", return_value=False),
+            mock.patch("scene.shutil.which", side_effect=fake_which),
+            mock.patch("scene.shutil.disk_usage", return_value=fake_usage),
+            mock.patch("scene._linux_dri_devices", return_value=dri or []),
+            mock.patch("scene._linux_gl_renderer", return_value=(False, "")),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch("_pyenv.missing", return_value=[]),
+            mock.patch("_pyenv.has_module", return_value=False),
+            mock.patch("tts.doctor_info", return_value=tts_info),
+            redirect_stdout(buf),
+        ):
+            rc = scene.doctor(None)
+        return rc, buf.getvalue()
+
+    def test_linux_distros_fix_hints_and_tts(self) -> None:
+        distro_cases = [
+            ("apt-get", "sudo apt-get update && sudo apt-get install -y ffmpeg", "sudo apt-get update && sudo apt-get install -y xvfb"),
+            ("pacman", "sudo pacman -S --needed ffmpeg", "sudo pacman -S --needed xorg-server-xvfb"),
+            ("dnf", "sudo dnf install -y ffmpeg", "sudo dnf install -y xorg-x11-server-Xvfb"),
+            ("zypper", "sudo zypper install -y ffmpeg", "sudo zypper install -y xvfb-run"),
+            ("nix", "nix-env -iA nixpkgs.ffmpeg", "nix-env -iA nixpkgs.xvfb-run"),
+        ]
+        for pm_bin, exp_ff, exp_xvfb in distro_cases:
+            rc, out = self._run_doctor(
+                sys_name="Linux",
+                machine="x86_64",
+                win=False,
+                linux=True,
+                which_map={pm_bin: f"/usr/bin/{pm_bin}"},
+                env={},
+                tts_info=(True, "tts: edge (en-US-AndrewNeural)", ""),
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("[OK  ] OS: Linux (x86_64)", out)
+            self.assertIn(exp_ff, out)
+            self.assertIn(exp_xvfb, out)
+            self.assertIn("LIBGL_ALWAYS_SOFTWARE=1", out)
+            self.assertIn("[OK  ] tts: edge (en-US-AndrewNeural)", out)
+
+    def test_macos_and_windows_doctor_output(self) -> None:
+        rc_mac, out_mac = self._run_doctor(
+            sys_name="Darwin",
+            machine="arm64",
+            win=False,
+            linux=False,
+            which_map={},
+            env={},
+            tts_info=(False, "tts: elevenlabs missing ELEVENLABS_API_KEY", "set ELEVENLABS_API_KEY"),
+        )
+        self.assertEqual(rc_mac, 1)
+        self.assertIn("[OK  ] OS: macOS (arm64)", out_mac)
+        self.assertIn("brew install ffmpeg", out_mac)
+        self.assertIn("tts: elevenlabs missing ELEVENLABS_API_KEY", out_mac)
+        self.assertIn("set ELEVENLABS_API_KEY", out_mac)
+
+        rc_win, out_win = self._run_doctor(
+            sys_name="Windows",
+            machine="AMD64",
+            win=True,
+            linux=False,
+            which_map={},
+            env={},
+        )
+        self.assertEqual(rc_win, 1)
+        self.assertIn("[OK  ] OS: Windows (AMD64)", out_win)
+        self.assertIn("winget install Gyan.FFmpeg", out_win)
+
+
+class TestKeepAwakeAndGamePids(unittest.TestCase):
+    def test_keep_awake_command_selection(self) -> None:
+        with (
+            mock.patch.object(scene, "WIN", False),
+            mock.patch.object(scene, "LINUX", True),
+            mock.patch("scene.shutil.which", side_effect=lambda c: "/usr/bin/systemd-inhibit" if c == "systemd-inhibit" else None),
+            mock.patch("scene.subprocess.Popen") as popen_mock,
+        ):
+            scene.keep_awake(1234)
+            cmd = popen_mock.call_args[0][0]
+            self.assertEqual(cmd[0], "systemd-inhibit")
+            self.assertIn("--what=idle:sleep", cmd)
+
+        with (
+            mock.patch.object(scene, "WIN", False),
+            mock.patch.object(scene, "LINUX", True),
+            mock.patch("scene.shutil.which", side_effect=lambda c: "/usr/bin/gnome-session-inhibit" if c == "gnome-session-inhibit" else None),
+            mock.patch("scene.subprocess.Popen") as popen_mock,
+        ):
+            scene.keep_awake(1234)
+            cmd = popen_mock.call_args[0][0]
+            self.assertEqual(cmd[0], "gnome-session-inhibit")
+
+        with (
+            mock.patch.object(scene, "WIN", False),
+            mock.patch.object(scene, "LINUX", False),
+            mock.patch("scene.shutil.which", side_effect=lambda c: "/usr/bin/caffeinate" if c == "caffeinate" else None),
+            mock.patch("scene.subprocess.Popen") as popen_mock,
+        ):
+            scene.keep_awake(1234)
+            cmd = popen_mock.call_args[0][0]
+            self.assertEqual(cmd, ["caffeinate", "-dimsu", "-w", "1234"])
+
+        with (
+            mock.patch.object(scene, "WIN", True),
+            mock.patch("scene.subprocess.Popen") as popen_mock,
+        ):
+            scene.keep_awake(5678)
+            cmd = popen_mock.call_args[0][0]
+            self.assertEqual(cmd[0], sys.executable)
+            self.assertEqual(cmd[1], "-c")
+            self.assertIn("SetThreadExecutionState", cmd[2])
+            self.assertEqual(cmd[3], "5678")
+
+    def test_game_pids_linux_proc_fallback_without_pgrep(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pid_file = Path(td) / "game.pid"
+            pid_file.write_text("4242\n", encoding="utf-8")
+
+            fake_proc_cmdline = mock.Mock()
+            fake_proc_cmdline.exists.return_value = True
+            fake_proc_cmdline.read_bytes.return_value = b"/opt/jdk/bin/java\x00-Dscene.home=/tmp\x00"
+
+            orig_path = scene.Path
+
+            def path_factory(p: object) -> Path:
+                if str(p) == "/proc/4242/cmdline":
+                    return fake_proc_cmdline
+                return orig_path(p)  # type: ignore[arg-type]
+
+            with (
+                mock.patch.object(scene, "WIN", False),
+                mock.patch.object(scene, "GAME_PID", pid_file),
+                mock.patch("scene.shutil.which", return_value=None),
+                mock.patch("scene.pid_alive", return_value=True),
+                mock.patch("scene.Path", side_effect=path_factory),
+            ):
+                self.assertEqual(scene.game_pids(), [4242])
+
+            # Non-java unrelated process should not match
+            fake_proc_cmdline.read_bytes.return_value = b"/usr/bin/bash\x00"
+            with (
+                mock.patch.object(scene, "WIN", False),
+                mock.patch.object(scene, "GAME_PID", pid_file),
+                mock.patch("scene.shutil.which", return_value=None),
+                mock.patch("scene.pid_alive", return_value=True),
+                mock.patch("scene.Path", side_effect=path_factory),
+            ):
+                self.assertEqual(scene.game_pids(), [])
+
+
+class TestHeadlessLaunch(unittest.TestCase):
+    def test_headless_xvfb_wrapping_and_env(self) -> None:
+        with (
+            mock.patch.object(scene, "WIN", False),
+            mock.patch.object(scene, "LINUX", True),
+            mock.patch("scene.shutil.which", side_effect=lambda c: "/usr/bin/xvfb-run" if c == "xvfb-run" else None),
+            mock.patch("scene._linux_dri_devices", return_value=[]),
+            mock.patch.dict(os.environ, {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}, clear=True),
+        ):
+            cmd, env = scene._build_launch_cmd_and_env(Path("/opt/jdk"), "Actor", headless=True)
+            self.assertEqual(cmd[:5], ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", str(scene.ROOT / "gradlew")])
+            self.assertNotIn("WAYLAND_DISPLAY", env)
+            self.assertEqual(env.get("LIBGL_ALWAYS_SOFTWARE"), "1")
+            self.assertEqual(env.get("SCENE_ENCODER"), "libopenh264")
+            self.assertEqual(env.get("JAVA_HOME"), "/opt/jdk")
+
+    def test_scene_headless_env_var_enables_headless(self) -> None:
+        with mock.patch.dict(os.environ, {"SCENE_HEADLESS": "1"}, clear=False):
+            self.assertTrue(scene._env_truthy("SCENE_HEADLESS"))
+        with mock.patch.dict(os.environ, {"SCENE_HEADLESS": "0"}, clear=False):
+            self.assertFalse(scene._env_truthy("SCENE_HEADLESS"))
+
+
+class TestPlanValidation(unittest.TestCase):
+    def test_validate_plans_catches_missing_watch_and_bad_camera(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "bad.json"
+            p.write_text(
+                '{"name": "bad", "length": 100, "cameras": ['
+                '{"name": "c1", "from": 0, "to": 60, "frame": {"subjects": ["player", "warden#1"]}}'
+                ']}',
+                encoding="utf-8",
+            )
+            plans = scene.load_plans([str(p)], write_expanded=False)
+            with self.assertRaises(SystemExit) as ctx:
+                scene.validate_plans(plans)
+            self.assertIn("warden#1", str(ctx.exception))
+            self.assertIn("watch", str(ctx.exception))
+
+            p.write_text(
+                '{"name": "ok", "length": 100, "watch": ["warden"], "cameras": ['
+                '{"name": "c1", "from": 0, "to": 60, "frame": {"subjects": ["player", "warden#1"]}}'
+                ']}',
+                encoding="utf-8",
+            )
+            plans_ok = scene.load_plans([str(p)], write_expanded=False)
+            scene.validate_plans(plans_ok)
+
+
+if __name__ == "__main__":
+    unittest.main()

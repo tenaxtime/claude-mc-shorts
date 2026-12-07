@@ -102,10 +102,17 @@ final class FlashbackBridge {
 		state.replayVisuals.overrideTimeOfDay = Director.plan.exportTimeOfDay;   // -1 = as recorded
 		state.replayVisuals.showHotbar = true;
 		state.replayVisuals.renderNametags = false;   // no "Actor" tag over the player
+		String encoderOverride = System.getProperty("scene.encoder");
+		if (encoderOverride == null || encoderOverride.isBlank()) {
+			encoderOverride = System.getenv("SCENE_ENCODER");
+		}
 		String[] enc = VideoCodec.H264.getEncoders();
+		String selectedEncoder = (encoderOverride != null && !encoderOverride.isBlank())
+			? encoderOverride.trim()
+			: (enc != null && enc.length > 0 ? enc[0] : "libopenh264");
 		ExportSettings settings = new ExportSettings("scene-engine", state, pos, yaw, pitch, w, h, start, end,
 			ExportProjection.PERSPECTIVE, 1.0f, fps, false, false,
-			VideoContainer.MP4, VideoCodec.H264, enc.length > 0 ? enc[0] : null, 20_000_000, false, false, noGui,
+			VideoContainer.MP4, VideoCodec.H264, selectedEncoder, 20_000_000, false, false, noGui,
 			false, AudioCodec.AAC, output, null);
 		SceneEngine.LOG.info("SceneEngine: exporting replay ticks {}-{} from {} yaw {} pitch {} to {}", start, end, pos, yaw, pitch, output);
 		if (noGui && mc.player != null) { mc.player.setPos(pos); mc.player.setYRot(yaw); mc.player.setXRot(pitch); }

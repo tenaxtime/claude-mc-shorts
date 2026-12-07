@@ -16,7 +16,7 @@ So: **the topic is a want. The clever mechanic is the twist inside the video, ne
    Once you've seen what's out there, the fresh angle is gone.
 2. **The guess test.** For each idea ask: *could a normal player guess the answer?* If yes ("get an ender pearl",
    "use a totem"), drop it or find the twist past it. "Everyone knows that" kills a Short.
-3. **Then check:** search YouTube Shorts for the topic. If a big Short already told it the same way, either find the
+3. **Then check:** run `python3 scripts/yt_search.py "<query>"` (`python` on Windows) or search YouTube Shorts for the topic. If a big Short already told it the same way, either find the
    part they got wrong or left out, or drop it. Being first on a new update's feature is worth a lot; cover new
    features within days of release.
 

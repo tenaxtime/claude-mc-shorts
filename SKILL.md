@@ -1,137 +1,148 @@
 ---
-name: mc-explainer
-description: Makes finished Minecraft explainer Shorts (30-70 s, real gameplay, a narrator) end to end on the user's Mac or Windows PC. Picks a topic players want, checks every fact (and proves the numbers in the game), writes and proofreads the script, then stages, acts and films every scene in Minecraft by itself with the Scene Engine mod and Flashback, places the cameras, and cuts the Short with Minecraft-font captions, whip pans, the real HUD and game sound. Use whenever the user wants a Minecraft Short, an explainer, a "perfect way to", "rarest", "with nothing", trap or escape video, says "/mc-explainer", or asks for topic ideas, a script, a shot list or an edit for a Minecraft video, even if they don't say "skill".
+name: mc-shorts
+description: End-to-end Minecraft explainer Shorts generator (30-70 s, real gameplay, AI or recorded voiceover) for Linux, macOS, and Windows. Picks high-retention topics, verifies facts in-game, writes and proofreads scripts, synthesizes narration with word timestamps, stages and films scenes in an offline Fabric Loom Minecraft sandbox with Flashback, and edits the final MP4 with Minecraft-font captions, whip pans, real HUD, and game audio. Use whenever the user asks to make a Minecraft Short, explainer, "perfect way to", "rarest", "with nothing", trap or escape video, runs /mc-shorts, or asks for topic ideas, scripts, shot plans, or edits for a Minecraft video.
 ---
 
-# Minecraft explainer Shorts, made by Claude
+# Minecraft Shorts, End to End (`mc-shorts`)
 
-You make the whole Short: the user tells you what they want and watches; you write, film and edit. Every scene is
-real Minecraft: the Scene Engine mod builds the set, acts the player and the mobs from a plan you write, records it
-with Flashback and exports the cameras; the editor cuts it on the words of the voice.
+You make the whole Short: from a one-line prompt to a finished `short.mp4` ready to upload. Every scene is real Minecraft: the Scene Engine mod builds the set, acts the player and mobs from a plan you write, records with Flashback, and exports the cameras; `tts.py` generates narration and word timings; `edit.py` cuts everything on the words of the voice.
 
-The method comes from measuring Shorts that got millions of views and from many rounds of review notes on Shorts
-that didn't work. Follow it in order. Read the reference file for a step before doing that step:
-- `references/topics.md`: step 1 (topic and format)
-- `references/script.md`: steps 2-4 (facts, script, proofread)
-- `references/shots.md`: step 5 (what each shot shows; motion; graphics)
-- `references/plans.md`: steps 6-7 (writing scene plans, recording)
-- `references/edit.md`: step 8 (the edit)
-- `references/review.md`: step 9 (the check before anything is shown)
-- `engine/README.md`: every plan field, when you need the details
+The method comes from measuring Shorts that got millions of views and from rounds of review notes on Shorts that didn't work. Follow it in order, reading the reference file for each step before doing that step:
+- `references/topics.md` — Step 1: topic selection and format
+- `references/script.md` — Steps 2–4: in-game fact checks, script writing, proofreading
+- `references/shots.md` — Step 5: shot plan, motion, framing, graphics
+- `references/plans.md` — Steps 6–7: scene plans, previewing, recording, exporting
+- `references/tts.md` — Voice generation, providers, `words.json` timings
+- `references/edit.md` — Step 8: editing `edit.json` into `short.mp4`
+- `references/review.md` — Step 9: final QA checklist before delivery
+- `engine/README.md` — Full scene-plan field reference
 
-All paths below are inside this skill's folder (where this file is); the user's Short lives in its own folder.
-Folders: `engine/` is the Scene Engine project (mod source, `tools/scene.py`, `tools/edit.py`); `scripts/` has the
-script checker. Work in a folder named after the topic.
+All paths below are relative to this skill's folder (`SKILL.md` directory); the user's Short lives in its own working folder named after the topic.
 
-## First time on this computer: set up (do it yourself, tell the user what you're doing)
-This runs on macOS and on Windows 10/11. The user needs Minecraft Java Edition (this is meant for people who own it).
-**On Windows, type `python` wherever this skill and its references say `python3`.** Windows support hasn't been run
-on a real Windows PC yet: if a step fails there, read the error, fix what you can, and tell the user plainly that it's
-a Windows problem.
-1. `python3 engine/tools/scene.py doctor` shows what's missing.
-2. Mac: if ffmpeg or whisper.cpp are missing and Homebrew is installed: `brew install ffmpeg whisper-cpp`. (No
-   Homebrew: point the user to https://brew.sh and wait.) Windows: if ffmpeg is missing, `winget install Gyan.FFmpeg`
-   (doctor finds it straight after, no restart); whisper.cpp comes with step 3.
-3. `python3 engine/tools/scene.py setup --whisper` downloads a private Java 25 (only if the computer has none),
-   Flashback, the speech-to-text model (on Windows also whisper.cpp itself), and numpy + Pillow into the engine's own
-   Python environment (`engine/pyenv/`; the computer's own Python is never touched, and the tools switch to it by
-   themselves). Add `--shaders` for shader shots (Iris,
-   Sodium, Complementary Reimagined); most of the showcase-style scenes use them.
-4. `python3 engine/tools/scene.py doctor` again: everything required must say OK.
-The first scene run downloads Minecraft itself (about 1 GB, a minute or two on a fast connection). A Minecraft window opens and runs by
-itself while scenes record; tell the user to leave it alone (it doesn't need focus, and it ignores the keyboard and
-mouse while it films, so a stray click can't spoil a scene).
+---
 
-## Before you start: ask three things (once, in one message)
-1. **"Do you have a skin you'd like to use?"** A skin PNG file (and whether it has slim or wide arms). If they say no,
-   use the game's default skin. Never pick a skin for them silently. Same for any other characters in the Short.
-2. **The voice:** "You can record it yourself or use ElevenLabs, up to you." Either way you need a WAV or MP3 of the
-   final script.
-3. **Their channel so far**, if any (3-5 Shorts with views, or "new channel"), and any topic they already want.
-Don't ask for anything else up front. If they already answered something, don't ask it again.
+## Cross-Platform & No-Account Sandbox
 
-## The workflow
+- **Supported OSes:** Linux (desktop and headless/SSH), macOS, and Windows 10/11.
+- **Python command:** Use `python3` on Linux/macOS and `python` on Windows wherever commands below show `python3`.
+- **No bought Minecraft account or external launcher required:** On the first scene run, Fabric Loom automatically downloads an offline Minecraft Java Edition sandbox (about 1 GB) into `engine/`. If the user already has a vanilla, PrismLauncher, MultiMC, or custom installation and wants to pull assets/worlds from it, `edit.py` also supports `--mc-dir <path>` (or the `MC_DIR` environment variable).
+- **Headless Linux / SSH:** Pass `--headless` to `scene.py start` and `scene.py run` (or set `SCENE_HEADLESS=1`) when running without a desktop display. Note: `--headless` uses `xvfb-run` + Mesa software OpenGL + `libopenh264` on **Linux only** (on macOS/Windows, Minecraft opens a normal window; avoid heavy Iris shaders under software rendering).
+- **Unattended recording:** A Minecraft window opens (or runs in Xvfb under `--headless`) and acts by itself while filming. It ignores keyboard and mouse input during recording, so tell the user to leave it alone until it finishes.
 
-### Step 1: Topic and format (`references/topics.md`)
-Pitch **5 topics**, one line each: title, format, hook sentence, why a normal player wants it. Invent them first,
-then check (search YouTube for the topic; if a big Short told it the same way, say so and offer a twist).
-Let the user pick. Don't write a script until they have.
+---
 
-### Step 2: Facts, proved in the game (`references/script.md`, part 1)
-List every claim and number with its source and version. **Prove every number you can in the game**: write a small
-test plan that makes it happen and logs it (XP levels, durability, health, distances, fuse timing are all in the log),
-run it with `scene.py run test.json --record`, and read `out/<name>/log.json`. A number the game didn't confirm
-doesn't go in the script.
+## Autopilot Mode (Default) vs. Interactive Mode
 
-### Step 3: Script (`references/script.md`, part 2)
-Hook in sentence one, ~3.8-4.0 words a second, one idea per sentence, an ending with a twist or a joke. Write for the
-ear: plain spoken sentences, no colons, semicolons or brackets.
+### Autopilot Mode (Default)
+When the user gives a simple request such as *"make me a Minecraft Short"* or *"make a Short about wardens"*, **do NOT ask a multi-question form upfront.** Run the full pipeline end-to-end automatically, batching commands and keeping Minecraft warm to avoid wasted restarts:
 
-### Step 4: Proofread
-Save the script as `script.txt` (one sentence per line) and run `python3 scripts/check_script.py script.txt --wps 4.0`.
-Fix every FAIL, think about every WARN, then the manual checks in `references/script.md` part 3. The user should
-never be the one to find a repeated opener or a wrong number. Show the script; wait for their OK before filming.
+1. **Doctor & Conditional Setup:**
+   Run `python3 engine/tools/scene.py doctor`.
+   - If exit code is `0`, skip `setup` (unless the plan needs `--shaders` and shaders are missing, or a non-timestamp TTS provider needs `--whisper`).
+   - Otherwise, run `python3 engine/tools/scene.py setup [--shaders] [--whisper]` (no `--whisper` needed for `edge` or `elevenlabs`) and re-run `doctor`. (If `ffmpeg` or `xvfb-run` is missing, follow the exact package-manager command printed by `doctor`.)
+2. **Topic (if not provided):**
+   Invent a high-retention topic following `references/topics.md`, verify uniqueness with `python3 scripts/yt_search.py "<query>"`, and pick the strongest angle.
+3. **Facts & Proofread Script:**
+   Verify every claim and number in-game (`python3 engine/tools/scene.py run test.json --record --keep-open [--headless]`, reading `engine/out/<name>/log.json`). Keeping the game open avoids a second Gradle/JVM startup later. Write `script.txt` (one sentence per line, ~3.8–4.0 words/s, hook on sentence 1, twist/punchline ending) per `references/script.md`. Run:
+   ```bash
+   python3 scripts/check_script.py script.txt --wps 4.0
+   ```
+   Fix every `FAIL` and `WARN` automatically, plus the manual checks in `references/script.md` Part 3.
+4. **Narration & Line Timings (`tts.py`):**
+   Generate `voice.wav` and `words.json` using the user's configured provider (e.g. `elevenlabs` via `tts.json` / `ELEVENLABS_API_KEY`) or the free zero-key `edge` default — **do NOT hardcode `--provider edge`**:
+   ```bash
+   python3 engine/tools/tts.py speak script.txt --out voice.wav --words words.json
+   ```
+   Never block Autopilot Mode waiting for an API key; `tts.py` defaults to free `edge` if nothing else is configured. Read the `L01 [t0-t1s | dur | ticks]` summary printed to stdout to size every scene plan's `length` directly without scanning the full `words.json`.
+5. **Shot Plan, Pre-Flight Check, Batch Preview & Single Export:**
+   Create the shot plan (`references/shots.md`) and scene plans (`references/plans.md`) sized to the exact TTS line ticks from Step 4.
+   Validate all plans offline in milliseconds before touching Minecraft:
+   ```bash
+   python3 engine/tools/scene.py check plans/*.json
+   ```
+   Then **batch-preview all plans in one JVM session** (`--keep-open` keeps the game alive for instant camera tweaks and final export):
+   ```bash
+   python3 engine/tools/scene.py run plans/*.json --preview --keep-open [--headless]
+   ```
+   Inspect every `<camera>_sheet.jpg` contact sheet in `engine/out/<name>/preview/`. Fix any framing, obstruction, or timing issues (adjust `out/<name>/cameras.json` and re-run `--preview --keep-open`, or fix the plan, delete `out/<name>/replay.zip`, and re-preview). Once every sheet is clean, batch-export once (omit `--keep-open` so the game closes automatically when done):
+   ```bash
+   python3 engine/tools/scene.py run plans/*.json --export [--headless]
+   ```
+   Check `smooth:` lines in the output (`out/<name>/smooth.json`) and key frames in `out/<name>/frames/` before editing.
+6. **Edit & Final QA:**
+   Write `edit.json` (`references/edit.md`) and run:
+   ```bash
+   python3 engine/tools/edit.py edit.json [--mc-dir <path>]
+   ```
+   (`edit.py` validates all phrases, scene recordings, event anchors, and assets upfront before encoding; pass `--check` for a dry-run check.)
+   Inspect `<out>_cuts.png`, watch the first second frame-by-frame, run:
+   ```bash
+   python3 engine/tools/check_smooth.py short.mp4
+   ```
+   and verify `references/review.md`. Fix any flaws found, re-verify, ensure the game is stopped (`scene.py stop`), and deliver `short.mp4` along with a ready-to-paste **Title**, **Description**, and **Tags**.
 
-### Step 5: Shot plan (`references/shots.md`)
-One row per sentence: the words, what's on screen, **what gets built or added (props, graphics, effects)**, the camera,
-the scene it comes from. Every claim gets a picture that **shows** it, and every line that describes an action shows
-that action happening. If the user asked for a style (props, graphics, animations), their ask beats every default
-in the references. Mark the 2-3 moments that get the most effort (hook, payoff, ending). Show the user the list.
+### Interactive / Custom Mode
+Only pause for user approvals or choices when the user explicitly asks to:
+- pick from topic pitches (pitch 5 topics per `references/topics.md`),
+- review/approve the script or shot plan before filming,
+- use a custom skin PNG (ask for the PNG path and whether arms are slim or wide),
+- record their own voice (`--provider file`) or choose a different TTS provider/voice (`python3 engine/tools/tts.py voices --provider <name>`, `python3 engine/tools/tts.py setup --provider <name>`).
 
-### Step 6: Scene plans (`references/plans.md`)
-**The visuals library is a toolbox, not a menu.** Don't use a device because it exists, and don't take the easiest path.
-For every line, first imagine what would look best and show the idea most clearly, then build that: use a library
-device only if it's the right one, change it as much as you like (sizes, colours, blocks, timing, motion), combine
-devices, or build something new from props, cameras, mobs and commands. If a device looks wrong or cheap, improve it.
-Write one plan JSON per scene (a place and an action that several lines can share): the set, the player's actions,
-the mobs, props and effects, triggered by real game events so things happen on cue, and the cameras, mostly
-`"frame"` cameras that say what to film (who, how close, which side) instead of where the camera goes. Put the
-user's skin and characters in `"looks"` / `"people"`.
+---
 
-### Step 7: Record and check
-**Preview first, export once.** A full export (especially with shaders) takes minutes per scene; a camera in a tree
-or behind the player found after that costs the whole export again. So:
-1. `python3 engine/tools/scene.py run plans/<scene>.json --preview` records the scene (no shaders) and exports every
-   camera at quarter size, 10 fps, without shaders, into `out/<name>/preview/` with a contact sheet per camera
-   (`<camera>_sheet.jpg`, 8 frames across the shot). Seconds per camera.
-2. **Open every sheet** and check: the subject in frame the whole shot, nothing between the camera and the subject
-   (trees, walls, the player's back), props and labels where they should be and fully in frame.
-3. Fix cameras in `out/<name>/cameras.json` and run `--preview` again (it reuses the recording). A prop or action
-   fix needs a new recording: fix the plan, delete `out/<name>/replay.zip`, `--preview` again.
-4. Only when every sheet is right: `python3 engine/tools/scene.py run plans/<scene>.json --export` for the real
-   videos (with shaders if the plan asks for them). Never use a full export to find out whether a camera works.
+## Unified Tool Entry Points
 
-Then **look at the frames** in `out/<name>/frames/` and at each camera video
-before going on: the subject in frame, nothing popping in, the action on cue. Every export is also scanned for
-jumpy motion (`out/<name>/smooth.json`, printed as `smooth:` lines): a **FAIL** there (frames that freeze, a frame that
-steps backwards, a camera that lurches fast-slow) is something the viewer will see as lag, so fix it before editing,
-even if the frames look fine; a WARN means look at that second yourself. Fix the plan and re-run only what's
-wrong (`--export` re-exports cameras without re-recording).
+Use `python3` on Linux/macOS and `python` on Windows:
 
-**Fix every flaw you already know about before you show the user anything.** Don't render for their review while a
-known problem is still in it.
+| Task | Command |
+|---|---|
+| Install skill into agent folders | `python3 install.py` |
+| Check environment & dependencies | `python3 engine/tools/scene.py doctor` |
+| Install Java, Flashback, Whisper, shaders, TTS | `python3 engine/tools/scene.py setup [--whisper] [--shaders] [--tts <provider>] [--set-tts-default]` |
+| Validate plans offline (fast pre-flight) | `python3 engine/tools/scene.py check <plan.json> ...` |
+| Start game instance | `python3 engine/tools/scene.py start [--wait-lock N] [--headless]` |
+| Preview / record / export scenes | `python3 engine/tools/scene.py run <plan.json> ... [--preview\|--record\|--export] [--keep-open] [--headless]` |
+| Stop game instance | `python3 engine/tools/scene.py stop` |
+| Generate voice + `words.json` + line ticks | `python3 engine/tools/tts.py speak <script.txt> --out <voice.wav> [--words <words.json>] [--provider ...] [--voice ...] [--speed ...]` |
+| List TTS voices | `python3 engine/tools/tts.py voices --provider <name>` |
+| Configure/verify TTS provider & default | `python3 engine/tools/tts.py setup --provider <name> [--api-key <KEY>] [--set-default]` |
+| Check script pacing & rules | `python3 scripts/check_script.py script.txt --wps 4.0` |
+| Check topic uniqueness on YouTube | `python3 scripts/yt_search.py "<query>"` |
+| Edit final MP4 (`--check` for dry-run) | `python3 engine/tools/edit.py <edit.json> [--mc-dir <path>] [--check]` |
+| Check final MP4 smoothness | `python3 engine/tools/check_smooth.py <out>.mp4` |
 
-### Step 8: Voice and edit (`references/edit.md`)
-Put the user's voice file next to the script. Write `edit.json`: each shot starts on a phrase of the script and shows a
-named moment from a recording; captions in the Minecraft font with one coloured key word; about 3 whip pans at section
-changes; graphics only where they show something the words can't. Run `python3 engine/tools/edit.py edit.json`.
+`words.json` is a UTF-8 JSON array `[{"w": "word", "t0": 0.12, "t1": 0.45}, ...]` produced automatically by `tts.py speak` or via Whisper fallback inside `edit.py`.
 
-### Step 9: Check before showing (`references/review.md`)
-Look at `<out>_cuts.png` (a frame at every cut) and watch the first second frame by frame. Run `python3 engine/tools/check_smooth.py <out>.mp4`: it must pass (no frozen frames, no frame stepping backwards, no camera lurching fast-slow), and say any WARN seconds you looked at. Run the checklist and fix
-every problem it finds (camera fixes with `--export`, timing with a re-cut, a re-record only when nothing else
-works), then re-check. Only then show the user, with what you checked. Never deliver a Short with a flaw you
-already listed; if one truly can't be fixed, say which and why. Deliver the MP4 plus a title, a
-description and tags.
+---
 
-## Ground rules
-- **No made-up facts.** If you haven't checked it, it doesn't get said.
+## Step-by-Step Quality Rules (Never Skip)
+
+- **Step 1 (`references/topics.md`):** Topic must be something players *want* or argue about. Never pick a topic whose answer a normal player can guess.
+- **Step 2 (`references/script.md` Part 1):** Every number and mechanic must be confirmed in-game via `scene.py run test.json --record` and `log.json` (note edition/version). Unconfirmed numbers stay out.
+- **Steps 3–4 (`references/script.md` Parts 2–3):** Voice starts on frame 0 (no greeting, no build-up). Hook in sentence 1. ~3.8–4.0 words/s. One idea per sentence. Twist or physical punchline ending.
+- **Step 5 (`references/shots.md`):** The visuals library is a toolbox, not a menu—build what shows the idea best. Every row has an active Build (prop/graphic/effect), loose framing (~30–40% height) except the big hook, and ~0.45 s camera moves or locked shots (no slow drift).
+- **Steps 6–7 (`references/plans.md`):** Trigger on logged game events (`after`), never guessed ticks. Always `--preview` first, inspect every `*_sheet.jpg`, then `--export` once. Never ignore a `smooth:` `FAIL`; inspect every `WARN` second.
+- **Step 8 (`references/edit.md` + `references/tts.md`):** Cut every 1.5–2 s on idea changes, ~3 `whip` pans at section changes, `band` for HUD shots, Minecraft-font captions in the 5-colour code, -14 LUFS loudness.
+- **Step 9 (`references/review.md`):** Inspect `<out>_cuts.png`, frame-step the first second, pass `check_smooth.py`, and fix every known flaw before delivering.
+
+---
+
+## Ground Rules
+
+- **No made-up facts.** If you haven't verified it, it doesn't get said.
 - **Never promise views or money**, and never write titles that promise viewers money.
-- **Experimental features** (marked in `engine/README.md`) are in the code but haven't been filmed in a test. Prefer a
-  tested way to show the same thing; if you do use one, check its frames closely before cutting it in, and tell the
-  user you used an experimental feature.
-- **Never copy another creator's video**: not their script, characters, skins, set or title wording. Never clone a
-  real creator's voice.
-- **Show, don't describe.** When the user is unsure between options, film a 3-second test of each and let them pick.
-- **The user's notes are instructions.** Make the plain change they asked for.
-- **Nothing hangs.** If a run fails, read the reason `scene.py` gives and the end of `engine/run/scene-engine/game.log`,
-  fix it, and say what happened. Never leave the game running after you're done (`scene.py stop`).
+- **Experimental features** (marked in `engine/README.md`) haven't been filmed in a test. Prefer tested ways to show the same thing; if you use one, inspect its frames closely and tell the user.
+- **Never copy another creator's video:** not their script, characters, skins, set, or title wording. Never clone a real creator's voice.
+- **Show, don't describe.** If the user is unsure between options, film a 3-second test of each and let them pick.
+- **Nothing hangs.** If a run fails, read the reason `scene.py` prints and the tail of `engine/run/scene-engine/game.log`, fix it, and report what happened. Always ensure the game is stopped when done (`python3 engine/tools/scene.py stop`).
+
+---
+
+## AI Fast-Path Reference (Schemas)
+
+- **Scene plan (`plans/<scene>.json`):** `20 ticks = 1 s`. Positions `[x, y, z]` relative to stage origin (`y=0` is ground).
+  - Core keys: `name`, `length` (ticks), `stage` (`{"type":"natural","seed":"s","dimension":"overworld|nether|end"}` or omit for superflat), `player` (`{"pos":[x,y,z],"face":[x,y,z],"hand":"diamond_sword","offhand":"shield","armor":{...},"hotbar":[...]}`), `mobs` (`[{"id":"c1","type":"creeper","at":[0,0,4],"face":"player","ai":true}]` — auto-watches & prevents warden dig), `set` (`[{"floor":"stone_bricks","from":[-6,-6],"to":[6,6]}, {"pedestal":"quartz_block","at":[0,0,0],"item":"diamond_sword"}]`), `models` (`assembly`, `hinge`, `bridge`, `puppet`), `actions` (supports player `path`, relative `by`, `sequence` with `steps`/`wait`, and `"target":"<mob_or_person_id>"` for `walk`/`face`/`pose`/`path`/`charge`/`aim`), `setup`, `watch`, `events`, `props`, `visuals`, `cameras` (`frame` + optional `"preset":"hero_hook|two_shot|over_shoulder|orbit_reveal|top_down"`, `move` + `"subject":"player|<mob_id>"`, `keys`, `pos`+`look`, or `pov`), `export` (`{"width":1080,"height":1920,"fps":30,"shaders":false,"timeOfDay":1000}`).
+  - Read `engine/README.md` only when looking up specific `visuals` types, `!` specials, or `kit.py` props.
+- **Edit config (`edit.json`):**
+  - Core keys: `voice`, `script`, `words`, `out` (`"short.mp4"`), `scenes` (`"../engine/out"` or path to `engine/out`), `shots` (`[{"at": 0|"phrase[#N]", "src": "scene/cam", "start": 0|"event[+-sec]"|"col@event", "band": "scene/pov", "whip": true, "burst": true, "speed": 0.5, "shake": [t], "punch": [t], "split": {...}}]`), `captions` (`{"style":"minecraft","keywords":{"word":"g"},"y":1150,"max_words":3}`), `graphics` (`text`, `death_screen`, `chat`, `iris`, `flash`), `sounds` (`whoosh`, `pop`, `click`, `levelup`, `orb`, `hit`, `explode`).
+  - Caption/graphic color codes: `r` red (danger/bad), `y` yellow (items/numbers), `a` aqua (Nether/diamonds/mobs), `g` green (good), `p` purple (enchants/End).
