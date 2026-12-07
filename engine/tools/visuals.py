@@ -1102,10 +1102,11 @@ def _merge(a, b):
 
 
 def expand(plan):
-    """Returns a copy of the plan with its "visuals" turned into setup / props / events / rules, and camera "move"s
-    (tools/moves.py: pull_up, dronie, fly_through ...) turned into keys."""
+    """Returns a copy of the plan with choreo sugar, camera "move"s (tools/moves.py), and "visuals" expanded."""
     import copy
+    import choreo
     import moves
+    plan = choreo.expand_plan(plan)
     plan = moves.expand_cameras(copy.deepcopy(plan))
     vis = plan.get("visuals")
     if not vis:
@@ -1137,6 +1138,13 @@ def expand(plan):
     return out
 
 
+def needs_expand(plan):
+    import choreo
+    return choreo.needs_expand(plan)
+
+
 # block props that move like real things: rig, score_bar, block_clock, slot_board, pole (tools/kit.py)
 from kit import KIT_TYPES  # noqa: E402
+from choreo import CHOREO_TYPES  # noqa: E402
 TYPES.update(KIT_TYPES)
+TYPES.update(CHOREO_TYPES)

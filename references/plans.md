@@ -41,6 +41,17 @@ was, tick by tick, and every named moment). Full field list: `engine/README.md`.
   sleep, timelapse, particle rings, outlines, ghost shapes, bumps (list in `engine/README.md`).
 - **actions**: the player moves like a real player (an analog stick, never teleports): `walk`, `sprint`, `stop`, `look`,
   `jump`, `sneak`, `attack`, `use`, `mine` (breaks a block the real way), `dig`, `swing`, `slot`, `gamemode`.
+  Also supports high-level choreography (`tools/choreo.py`):
+  - `path`: `{"t": 10, "do": "path", "points": [[0,0,-2],[3,0,-2]], "sprint": true, "id": "route"}`
+  - relative `by`: `{"t": 10, "do": "walk", "by": [0, 0, 4]}`
+  - `sequence`: `{"t": 10, "do": "sequence", "steps": [{"do": "walk", "to": [0,0,-2]}, {"wait": 5, "do": "attack", "entity": "creeper"}]}`
+  - `target`: drive any mob (`mobs` id/type) or `people` character from `actions`: `{"t": 15, "target": "c1", "do": "walk", "to": [2,0,0]}` (also `face`, `pose`, `path`, `charge`, `aim`, `sequence`).
+- **mobs / player gear / set / models** (`tools/choreo.py`):
+  - `player`: optional `hand`, `offhand`, `armor` (`{head, chest, legs, feet}`), `hotbar` (`[...]`).
+  - `mobs`: `[{"id": "c1", "type": "creeper", "at": [0,0,4], "face": "player", "ai": true, "no_push": true}]` — auto-summons with `PersistenceRequired:1b`, tags, watch entry, and Warden `dig_cooldown`.
+  - `set`: `floor`, `platform`, `wall`, `box` (`hollow`/`outline`), `block`, `pedestal` (pillar + floating item prop).
+  - `models` (also in `visuals`): `assembly` (multi-part rigid model with `move`/`rot`), `hinge` (swinging door/gate/lid), `bridge` (blocks extending from `from` to `to`), `puppet` (6-part articulated figure with `motion`: `idle|wave|nod|walk`).
+  - `cameras` presets: `frame` cameras accept `"preset": "hero_hook" | "two_shot" | "over_shoulder" | "orbit_reveal" | "top_down"`; `move` cameras accept `"subject": "player" | "<mob_id>"`.
 - **props**: items, any block with its real model, or text in the game font that pop in, drop and squash, rise, grow,
   bob, spin, tilt on a pivot, move on keyframes, pop out, or land and become the real block. Each logs `<id>.landed` etc.
 - **visuals**: 44 ready-made devices: towers with counters, bar charts, balance scales, gauges, loot walls, dice,

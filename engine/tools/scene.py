@@ -1002,6 +1002,8 @@ def contact_sheets(gout, dest, d):
 def load_plans(plan_paths, write_expanded=True):
     """Read and expand a list of plan JSON paths into [(path, name, dict), ...]."""
     plans = []
+    sys.path.insert(0, str(ROOT / "tools"))
+    import visuals
     for p in plan_paths:
         orig_path = Path(p).resolve()
         try:
@@ -1011,9 +1013,7 @@ def load_plans(plan_paths, write_expanded=True):
         if not isinstance(d, dict):
             raise SystemExit(f"plan {p} must be a JSON object")
         path = orig_path
-        if d.get("visuals") or any("move" in c for c in d.get("cameras", []) if isinstance(c, dict)):
-            sys.path.insert(0, str(ROOT / "tools"))
-            import visuals
+        if visuals.needs_expand(d):
             try:
                 d = visuals.expand(d)
             except Exception as e:
