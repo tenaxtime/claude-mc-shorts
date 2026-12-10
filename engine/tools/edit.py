@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""The editor: voice + recorded scenes -> a finished vertical Short (1080x1920, 30 fps, -14 LUFS).
+"""The editor: voice + recorded scenes -> a finished video, 30 fps, -14 LUFS: a vertical Short (1080x1920, the
+default) or, with "format": "wide", a 16:9 long-form video (1920x1080).
 
-  python3 tools/edit.py edit.json [--mc-dir PATH]  -> the Short, plus <out>_cuts.png (a frame at every cut, to check)
+  python3 tools/edit.py edit.json [--mc-dir PATH]  -> the video, plus <out>_cuts.png (a frame at every cut, to check)
+  python3 tools/edit.py edit.json --check          -> checks phrases, scenes, events, graphics, and every source's size
+                                                      and length, without rendering
 
 Everything is timed on the voice. Each shot starts on a word of the script (a phrase you quote), shows the recorded
 moment you name, and lasts until the next shot starts, so every cut lands on the words and the picture always matches
@@ -9,6 +12,8 @@ what's being said.
 
 edit.json:
 {
+  "format": "short",                          // "short" (1080x1920, 9:16, the default) or "wide" (1920x1080, 16:9)
+  "size": [1080, 1920],                       // optional: an exact output size [w, h]; wins over "format"
   "voice": "voice.wav",                       // your recorded or generated narration
   "script": "script.txt",                     // optional: fixes the spelling of the word timings
   "words": "words.json",                      // optional: [{"w", "t0", "t1"}]; made with whisper.cpp if missing
@@ -25,27 +30,41 @@ edit.json:
 }
 Shot fields:
   at      where it starts: 0, a phrase from the script ("the fuse starts"; add "#2" for its second time), or seconds
-  src     "<scene>/<camera>": a camera video scene.py exported
+  src     "<scene>/<camera>": a camera video scene.py exported (film it in the same format as the edit)
   start   what the first frame shows: a scene tick, a logged event ("big_orb", "creeper#1.swell_start"), plus or
           minus seconds ("big_orb-0.3"), or "<column>@<event>" = the first tick after the event where that log
           column changes ("xpLevel@big_orb": the moment the level number changes)
   speed   0.5 = half-speed slow motion (export that camera at 60 fps)
-  band    "<scene>/<pov camera>": the real HUD (hearts, XP bar, hotbar) from a first-person export, doubled in size
-          along the bottom, at the same moment
+  band    "<scene>/<pov camera>": the real HUD (hearts, XP bar, hotbar) from a first-person export, at the same moment.
+          short: hearts, XP level and hotbar doubled in size as a strip along the bottom (y 1310); export the pov at
+            1620x2880 with guiScale 5 (a pov shot of that size is cropped to its bottom-centre 1080x1920).
+          wide: the whole HUD over the shot, bottom-centre, the size the game draws it at 1080p (guiScale 4), framed;
+            export the pov at 1920x1080 (guiScale 4; the default 5 comes out as 4). A wide pov shot is used
+            full-frame: its own HUD is already readable, so it needs no band.
   whip    a fast blurred whip into this shot, with a whoosh (use at a new place or section, about 3 per Short)
   burst   a white pixel burst over the cut into this shot, with a pop (a punchy reveal; use it once or twice)
   grade   an extra ffmpeg filter for this shot (e.g. "eq=gamma=1.2"); experimental: not used in a test edit yet
   shake   [seconds into the shot, ...]: an impact shake that dies away
   punch   [seconds into the shot, ...]: a quick zoom punch-in that eases back
   split   {"src": "<scene>/<camera>", "start": ...}: two views side by side (the middle half of each)
-Captions: "y" is the top of the caption line (default 1150, just above the HUD band, which starts at 1310). "minecraft" (the game's own font, from your installed game) or "plain"; key words in colour:
+Sources are never stretched: each is scaled to cover the frame and centre-cropped. Before rendering (and with --check)
+every source is measured: a camera whose shape differs from the video's gets a warning (it will be centre-cropped:
+re-export it in this format), and a shot that needs more seconds than its video has after "start" gets a warning and
+holds its last frame for the missing time, so the edit never runs short or drifts off the voice.
+Captions: "y" is the top of the caption line (short: 1150, just above the HUD band, which starts at 1310; wide: 860,
+  near the bottom, above the HUD). "max_words" per caption (short 3, wide 4). "style": "minecraft" (the game's own
+  font, from your installed game; short scale 7, wide 5), "plain", or "none" (no captions; "captions": false does the
+  same). Key words in colour:
   w white, y yellow, a aqua, r red, g green, p purple, o orange.
 Graphics ("graphics": [...]), drawn in the game's own font, each with "at" and "until" (a phrase) or "dur" (seconds):
   {"kind": "text", "text": "25x", "color": "y", "size": 12, "x": 540, "y": 700}   big text that pops in and out
+                                             (defaults: short size 12 at 540, 700; wide size 10 at 960, 380)
   {"kind": "death_screen", "score": 0}       the death screen; the cursor clicks Respawn (with the real click sound)
-  {"kind": "chat", "text": "<Friend> bro"}   a chat line
+  {"kind": "chat", "text": "<Friend> bro"}   a chat line, bottom left ("y": short 1000, wide 760)
   {"kind": "iris", "x": 540, "y": 760, "radius": 260}   a spyglass iris closing on a point, then opening
+                                             (defaults: short 540, 760, 260; wide 960, 480, 240)
   {"kind": "flash", "dur": 0.2}              a white flash on an impact
+  Positions are pixels of the output; with a custom "size" the defaults scale with it.
 Sounds: whoosh, pop, click, levelup, orb, hit, explode (from your installed game where needed), or a file path.
 """
 import difflib
@@ -60,12 +79,134 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import formats  # noqa: E402  (tools/formats.py: the video formats, standard library only)
+
 ROOT = Path(__file__).resolve().parent.parent
-W, H, FPS = 1080, 1920, 30
+W, H, FPS = 1080, 1920, 30   # the default (short) size; each build resolves its own (resolve_format) and uses that
 CUT_LEAD = 0.08        # a cut lands just before its word
 CAP_LEAD = 0.15        # captions lead their first word a little (exactly on the onset they read as late)
 COL = {"w": (255, 255, 255), "y": (255, 222, 40), "a": (64, 230, 240), "r": (255, 72, 72), "g": (90, 230, 90),
        "p": (200, 110, 255), "o": (255, 160, 40)}
+POV_CROP = "crop=1080:1920:270:960"   # a short's 1620x2880 first-person export -> its bottom-centre 1080x1920
+
+# Where things go in each format, in pixels of its own size (1080x1920 / 1920x1080); a custom "size" scales them.
+#   cap_*: caption top, font scale (and the smaller one for a caption wider than cap_max_w), plain font size
+#   death: "You Died!" scale and y, score scale and y, the two buttons' y
+LAYOUTS = {
+    "short": {"base": (1080, 1920), "cap_y": 1150, "cap_scale": 7, "cap_small": 5, "cap_max_w": 1000, "cap_font": 78,
+              "max_words": 3, "band_y": 1310, "band_gui": None, "text_size": 12, "text_y": 700,
+              "iris_y": 760, "iris_r": 260, "iris_far": 1400, "chat_y": 1000, "chat_scale": 5, "chat_w": 640,
+              "death": (9, 470, 4, 640, 860, 960)},
+    "wide": {"base": (1920, 1080), "cap_y": 860, "cap_scale": 5, "cap_small": 4, "cap_max_w": 1700, "cap_font": 56,
+             "max_words": 4, "band_y": None, "band_gui": 4, "text_size": 10, "text_y": 380,
+             "iris_y": 480, "iris_r": 240, "iris_far": None, "chat_y": 760, "chat_scale": 4, "chat_w": 560,
+             "death": (8, 240, 4, 400, 560, 656)},   # the game's own death screen at 1080p, GUI scale 4
+}
+
+
+def even(v):
+    return max(2, int(round(float(v) / 2)) * 2)
+
+
+def resolve_format(cfg):
+    """(format, width, height) of an edit: "size" [w, h] wins (its shape names the format), else "format" (default
+    short). Exits with a clear message on a bad value."""
+    try:
+        fmt = formats.normalize(cfg.get("format"))
+    except ValueError as e:
+        sys.exit(f'edit.json "format": {e}')
+    size = cfg.get("size")
+    if not size:
+        w, h = formats.size(fmt)
+        return fmt, w, h
+    ok = isinstance(size, (list, tuple)) and len(size) == 2 and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 16 for v in size)
+    if not ok:
+        sys.exit(f'edit.json "size" must be [width, height] in pixels (at least 16), e.g. [1920, 1080]; got {size!r}')
+    w, h = even(size[0]), even(size[1])
+    shape = formats.format_of_size(w, h)
+    if cfg.get("format") and shape != fmt:
+        print(f'note: "size" {w}x{h} is {shape} but "format" says {fmt}: the size wins, laid out as {shape}')
+    return shape, w, h
+
+
+def layout(fmt, w, h):
+    """Default positions and sizes for a w x h video in this format (exactly LAYOUTS at the format's own size)."""
+    base = LAYOUTS[fmt]
+    k = min(w / base["base"][0], h / base["base"][1])
+
+    def px(v):
+        return None if v is None else int(round(v * k))
+
+    def sc(v):
+        return max(1, int(round(v * k)))
+    ts, ty, ss, sy, b1, b2 = base["death"]
+    L = {"fmt": fmt, "w": w, "h": h, "k": k,
+         "cap_y": px(base["cap_y"]), "cap_scale": sc(base["cap_scale"]), "cap_small": sc(base["cap_small"]),
+         "cap_max_w": px(base["cap_max_w"]), "cap_font": px(base["cap_font"]), "max_words": base["max_words"],
+         "band_y": px(base["band_y"]), "band_gui": None if base["band_gui"] is None else base["band_gui"] * k,
+         "text_size": sc(base["text_size"]), "text_y": px(base["text_y"]),
+         "iris_y": px(base["iris_y"]), "iris_r": px(base["iris_r"]), "iris_far": px(base["iris_far"]),
+         "chat_x": px(20), "chat_y": px(base["chat_y"]), "chat_scale": sc(base["chat_scale"]), "chat_w": px(base["chat_w"]),
+         "death": (sc(ts), px(ty), sc(ss), px(sy), px(b1), px(b2)),
+         "button_w": px(800), "button_h": px(80), "button_text": sc(4)}
+    cx = w // 2
+    L["pointer"] = ((cx + px(220), px(b1) + px(380)), (cx + px(60), px(b1) + px(35)))   # from below onto Respawn
+    return L
+
+
+def cover(w, h):
+    """Scale a source to cover a w x h frame and cut the centre: never stretched, whatever shape it was filmed in."""
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+
+
+def hold(seconds):
+    """Hold the last frame this many more seconds (a source that runs out before its shot ends)."""
+    return f",tpad=stop_mode=clone:stop_duration={seconds:.3f}" if seconds and seconds > 0 else ""
+
+
+def thumb_size(w, h):
+    """Contact-sheet thumbnail size: the video's shape, 384 px on its long side (216x384 for a Short)."""
+    m = max(w, h)
+    return even(w * 384 / m), even(h * 384 / m)
+
+
+def probe(f):
+    """(width, height, seconds) of a video, or None if ffprobe can't read it."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=width,height:format=duration", "-of", "json", str(f)],
+                           capture_output=True, text=True, check=True)
+        j = json.loads(r.stdout)
+        st = j["streams"][0]
+        return int(st["width"]), int(st["height"]), float(j["format"]["duration"])
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def hud_band(fmt, w, h, lay, src, gui=5):
+    """The "band": an ffmpeg filter that cuts the HUD out of a first-person export of size *src* (filmed asking for HUD
+    scale *gui*; Minecraft may allow less, formats.gui_scale) and sizes it, and where it goes: (filter, (x, y)).
+      short  hearts, XP level and the left of the hotbar, doubled, as a strip across the whole width at y 1310
+             (from the 1620x2880 guiScale-5 export: crop=540:210:330:2670, scaled to 1080x420)
+      wide   the whole HUD (hearts, XP bar and level, hotbar, food) bottom-centre, as big as the game draws it at
+             1080p with GUI scale 4, in a thin dark frame (it brings a strip of the first-person picture with it)"""
+    bw, bh = int(src[0]), int(src[1])
+    s = formats.gui_scale(bw, bh, gui)
+    cx = (bw // s) // 2 * s          # the HUD's centre line (the game centres it on whole GUI pixels)
+    bottom = (bh // s) * s
+    if fmt == "short":
+        cw, ch = 108 * s, 42 * s
+        ow, oh = w, even(w * 210 / 540)
+        return (f"crop={cw}:{ch}:{cx - 96 * s}:{bottom - ch},scale={ow}:{oh}:flags=neighbor",
+                (0, lay["band_y"] if lay.get("band_y") is not None else int(round(1310 * lay["k"]))))
+    t = lay.get("band_gui") or 4 * lay["k"]
+    cw, ch = 186 * s, 44 * s             # the hotbar is 182 GUI px wide; hearts start 39 above the bottom
+    ow, oh = even(186 * t), even(44 * t)
+    return (f"crop={cw}:{ch}:{cx - 93 * s}:{bottom - ch},scale={ow}:{oh}:flags=neighbor,"
+            f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.55:t={max(2, int(round(t)))}", ((w - ow) // 2, h - oh))
 
 
 def run(cmd):
@@ -484,28 +625,30 @@ def plain_caption(words, font_size=78):
 
 
 # ------------------------------------------------------------------ graphics
-def pixel_burst(folder, frames=10):
-    """A white blocky burst (big square pixels flying out from the middle and fading) as a see-through video, laid
-    over a cut: the punchy reveal the best Minecraft explainers use."""
+def pixel_burst(folder, frames=10, size=None):
+    """A white blocky burst (big square pixels flying out from the middle and fading) as a see-through video of the
+    video's size (default the short 1080x1920), laid over a cut: the punchy reveal the best Minecraft explainers use."""
     import math
     import random
     from PIL import Image
+    vw, vh = size or (W, H)
+    k = min(vw, vh) / 1080            # 1 for both formats' own sizes
     folder.mkdir(parents=True, exist_ok=True)
-    rnd, B = random.Random(1), 60
-    cx, cy = W / 2, H / 2
-    cells = [(x, y) for x in range(0, W, B) for y in range(0, H, B)]
+    rnd, B = random.Random(1), max(8, int(round(60 * k)))
+    cx, cy = vw / 2, vh / 2
+    cells = [(x, y) for x in range(0, vw, B) for y in range(0, vh, B)]
     keep = {c: rnd.random() for c in cells}
     for f in range(frames):
         u = f / (frames - 1)
-        r_out, alpha = 160 + 1100 * u ** 0.7, int(255 * (1 - u) ** 0.9)
+        r_out, alpha = (160 + 1100 * u ** 0.7) * k, int(255 * (1 - u) ** 0.9)
         r_in = r_out * (0.1 + 0.8 * u)
-        im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        im = Image.new("RGBA", (vw, vh), (0, 0, 0, 0))
         px = im.load()
         for (x, y) in cells:
             d = math.hypot(x + B / 2 - cx, y + B / 2 - cy)
             if r_in <= d <= r_out and keep[(x, y)] < 0.9 - 0.5 * u:
-                for yy in range(y, min(H, y + B)):
-                    for xx in range(x, min(W, x + B)):
+                for yy in range(y, min(vh, y + B)):
+                    for xx in range(x, min(vw, x + B)):
                         px[xx, yy] = (255, 255, 255, alpha)
         im.save(folder / f"b{f:02d}.png")
     mov = folder / "burst.mov"
@@ -525,9 +668,8 @@ def mc_line(sheet, words, scale):
     return im.resize((im.width * scale, im.height * scale), Image.NEAREST)
 
 
-def button(sheet, label, w, hover, pressed):
+def button(sheet, label, w, hover, pressed, h=80, text=4):
     from PIL import Image, ImageDraw
-    h = 80
     im = Image.new("RGBA", (w, h), (0, 0, 0, 255))
     d = ImageDraw.Draw(im)
     d.rectangle((4, 4, w - 5, h - 5), fill=(90, 90, 90, 255) if pressed else (120, 120, 120, 255))
@@ -535,7 +677,7 @@ def button(sheet, label, w, hover, pressed):
     d.rectangle((4, h - 10, w - 5, h - 5), fill=(70, 70, 70, 255))
     if hover:
         d.rectangle((0, 0, w - 1, h - 1), outline=(255, 255, 255, 255), width=4)
-    t = mc_caption(sheet, [(label, "w")], 4)
+    t = mc_caption(sheet, [(label, "w")], text)
     im.alpha_composite(t, ((w - t.width) // 2, (h - t.height) // 2 + 2))
     return im
 
@@ -555,62 +697,119 @@ def pointer():
     return im
 
 
-def render_graphic(g, sheet, length, folder):
-    """Draws a graphic frame by frame (30 fps, transparent) and returns a .mov with alpha."""
+def render_graphic(g, sheet, length, folder, size=None, lay=None):
+    """Draws a graphic frame by frame (30 fps, transparent, the video's size: default the short 1080x1920) and returns
+    a .mov with alpha. *lay* is the video's layout() (default positions); made from *size* if not given."""
+    import math
     from PIL import Image
+    vw, vh = size or (W, H)
+    L = lay or layout(formats.format_of_size(vw, vh), vw, vh)
     folder.mkdir(parents=True, exist_ok=True)
     kind = g.get("kind", "text")
     n = max(1, int(round(length * FPS)))
     for f in range(n):
         u = f / FPS
-        fr = Image.new("RGBA", (W, H))
+        fr = Image.new("RGBA", (vw, vh))
         if kind == "text":            # big text that pops in with an overshoot and pops out at the end
-            scale = int(g.get("size", 12))
+            scale = int(g.get("size", L["text_size"]))
             img = mc_caption(sheet, [(str(g["text"]), g.get("color", "y"))], scale)
             k = ease_out_back(u / 0.22) if u < 0.22 else (max(0.0, 1 - (u - (length - 0.15)) / 0.15) if u > length - 0.15 else 1.0)
             if k > 0.02:
                 im = img.resize((max(1, int(img.width * k)), max(1, int(img.height * k))), Image.NEAREST)
-                cx, cy = g.get("x", W // 2), g.get("y", 700)
+                cx, cy = g.get("x", vw // 2), g.get("y", L["text_y"])
                 fr.alpha_composite(im, (int(cx - im.width / 2), int(cy - im.height / 2)))
         elif kind == "death_screen":  # the game's death screen: red fade, "You Died!", the cursor clicks Respawn
+            ts, ty, ss, sy, by1, by2 = L["death"]
+            bw, bh, bt = L["button_w"], L["button_h"], L["button_text"]
             k = min(1.0, u / 0.18)
             grad = Image.new("RGBA", (1, 256))
             for y in range(256):
                 q = y / 255
                 grad.putpixel((0, y), (int(80 + 48 * q), int(48 * q), int(48 * q), int((96 + 64 * q) * k)))
-            fr.alpha_composite(grad.resize((W, H)))
+            fr.alpha_composite(grad.resize((vw, vh)))
             if u >= 0.12:
-                t = mc_caption(sheet, [(g.get("text", "You Died!"), "w")], 9)
-                fr.alpha_composite(t, ((W - t.width) // 2, 470))
-                sc = mc_caption(sheet, [("Score:", "w"), (str(g.get("score", 0)), "y")], 4)
-                fr.alpha_composite(sc, ((W - sc.width) // 2, 640))
-                fr.alpha_composite(button(sheet, "Respawn", 800, u >= 0.47, 0.58 <= u < 0.7), ((W - 800) // 2, 860))
-                fr.alpha_composite(button(sheet, "Title Screen", 800, False, False), ((W - 800) // 2, 960))
+                t = mc_caption(sheet, [(g.get("text", "You Died!"), "w")], ts)
+                fr.alpha_composite(t, ((vw - t.width) // 2, ty))
+                sc = mc_caption(sheet, [("Score:", "w"), (str(g.get("score", 0)), "y")], ss)
+                fr.alpha_composite(sc, ((vw - sc.width) // 2, sy))
+                fr.alpha_composite(button(sheet, "Respawn", bw, u >= 0.47, 0.58 <= u < 0.7, bh, bt), ((vw - bw) // 2, by1))
+                fr.alpha_composite(button(sheet, "Title Screen", bw, False, False, bh, bt), ((vw - bw) // 2, by2))
                 if g.get("click", True) and u >= 0.22:
                     m = min(1.0, (u - 0.22) / 0.25)
                     m = m * m * (3 - 2 * m)
-                    fr.alpha_composite(pointer(), (int(760 + (600 - 760) * m), int(1240 + (895 - 1240) * m)))
+                    (x0, y0), (x1, y1) = L["pointer"]
+                    fr.alpha_composite(pointer(), (int(x0 + (x1 - x0) * m), int(y0 + (y1 - y0) * m)))
         elif kind == "iris":          # a spyglass-style iris: black closes to a circle on the subject, holds, opens
             from PIL import ImageDraw
-            cx, cy, r_end = g.get("x", W // 2), g.get("y", 760), g.get("radius", 260)
+            cx, cy, r_end = g.get("x", vw // 2), g.get("y", L["iris_y"]), g.get("radius", L["iris_r"])
+            # it starts wide open: past the frame's farthest corner (a fixed 1400 in a short)
+            far = L["iris_far"] or int(math.hypot(max(cx, vw - cx), max(cy, vh - cy))) + 20
             close, opn = 0.35, 0.25
             k = min(1.0, u / close) if u < length - opn else max(0.0, (length - u) / opn)
             k = k * k * (3 - 2 * k)
-            r = int(r_end + (1400 - r_end) * (1 - k))
-            fr = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+            r = int(r_end + (far - r_end) * (1 - k))
+            fr = Image.new("RGBA", (vw, vh), (0, 0, 0, 255))
             ImageDraw.Draw(fr).ellipse((cx - r, cy - r, cx + r, cy + r), fill=(0, 0, 0, 0))
         elif kind == "flash":         # a white flash on an impact, fading out
             a = int(255 * max(0.0, 1 - u / max(0.05, length)) * g.get("strength", 0.85))
-            fr = Image.new("RGBA", (W, H), (255, 255, 255, a))
+            fr = Image.new("RGBA", (vw, vh), (255, 255, 255, a))
         elif kind == "chat":          # a chat line, bottom left, the way the game shows it
-            t = mc_caption(sheet, [(str(g["text"]), "w")], 5)
-            bar = Image.new("RGBA", (max(t.width + 20, 640), t.height + 6), (0, 0, 0, 128))
+            t = mc_caption(sheet, [(str(g["text"]), "w")], L["chat_scale"])
+            bar = Image.new("RGBA", (max(t.width + 20, L["chat_w"]), t.height + 6), (0, 0, 0, 128))
             bar.alpha_composite(t, (10, 3))
-            fr.alpha_composite(bar, (20, g.get("y", 1000)))
+            fr.alpha_composite(bar, (L["chat_x"], g.get("y", L["chat_y"])))
         fr.save(folder / f"{f:04d}.png")
     mov = folder.with_suffix(".mov")
     run(["ffmpeg", "-v", "error", "-y", "-framerate", str(FPS), "-i", str(folder / "%04d.png"), "-c:v", "qtrle", "-pix_fmt", "argb", str(mov)])
     return mov
+
+
+def shot_graph(s, r, whip_out, size, lay):
+    """ffmpeg inputs and filter graph for one shot: (inputs, filter_complex) with outputs [vo] and [ao].
+    s: the shot from edit.json; r: its sources as resolved before rendering (build's pre-flight): d (seconds on
+    screen), speed, src, ss, pov_crop, hold, and optional split / band; whip_out: the next shot whips in."""
+    vw, vh = size
+    d, speed = r["d"], r["speed"]
+    cov = cover(vw, vh)
+    ins = ["-ss", f"{r['ss']:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(r["src"])]
+    top = (POV_CROP + "," if r.get("pov_crop") else "") + f"{cov},setpts=(PTS-STARTPTS)/{speed},fps={FPS}" + hold(r.get("hold"))
+    if s.get("whip"):        # the incoming half of the whip: 2 frames of heavy motion blur on the game picture
+        top += ",gblur=sigma=55:sigmaV=1.5:enable='lt(t,0.067)'"
+    if whip_out:
+        top += f",gblur=sigma=55:sigmaV=1.5:enable='gt(t,{d - 0.067:.3f})'"
+    fc = f"[0:v]{top}[top]"
+    last = "top"
+    if r.get("split"):   # two views side by side: the middle half of each
+        sp = r["split"]
+        ins += ["-ss", f"{sp['ss']:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(sp["src"])]
+        ni = ins.count("-i") - 1
+        half = f"crop={vw // 2}:{vh}:{vw // 4}:0"
+        fc += (f";[top]{half}[ta];[{ni}:v]{cov},setpts=(PTS-STARTPTS)/{speed},fps={FPS}{hold(sp.get('hold'))},{half}[tb]"
+               f";[ta][tb]hstack=2,drawbox=x={vw // 2 - 2}:y=0:w=4:h={vh}:color=white@0.9:t=fill[split]")
+        last = "split"
+    if r.get("band"):    # the real HUD from a first-person export (hud_band: a strip in a short, bottom-centre in wide)
+        b = r["band"]
+        ins += ["-ss", f"{b['ss']:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(b["src"])]
+        bi = ins.count("-i") - 1
+        hud, (bx, by) = b["hud"]
+        fc += (f";[{bi}:v]{hud},setpts=(PTS-STARTPTS)/{speed}" + (f",fps={FPS}{hold(b['hold'])}" if b.get("hold") else "")
+               + f"[band];[{last}][band]overlay={bx}:{by}:shortest=1[vb]")
+        last = "vb"
+    post = [f"fps={FPS}"]
+    # impact shake and zoom punch (seconds into this shot), done as one per-frame zoom/pan
+    shakes, punches = [float(x) for x in s.get("shake", [])], [float(x) for x in s.get("punch", [])]
+    if shakes or punches:
+        amp = f"{26 * lay['k']:g}"
+        z = "1.05" if shakes else "1"
+        for pt in punches:
+            z += f"+if(gte(in_time,{pt:.3f}),0.12*exp(-(in_time-{pt:.3f})*9),0)"
+        sx = "".join(f"+if(gte(in_time,{st:.3f}),{amp}*sin(in_time*61)*exp(-(in_time-{st:.3f})*7),0)" for st in shakes)
+        sy = "".join(f"+if(gte(in_time,{st:.3f}),{amp}*cos(in_time*53)*exp(-(in_time-{st:.3f})*7),0)" for st in shakes)
+        post.append(f"zoompan=z='{z}':x='iw/2-(iw/zoom/2){sx}':y='ih/2-(ih/zoom/2){sy}':d=1:s={vw}x{vh}:fps={FPS}")
+    if s.get("grade"):
+        post.append(s["grade"])
+    fc += f";[{last}]{','.join(post)}[vo];[0:a]atempo={max(0.5, speed)},aresample=48000,apad[ao]"
+    return ins, fc
 
 
 # ------------------------------------------------------------------ main
@@ -639,6 +838,8 @@ def main():
 
 def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
     from PIL import Image
+    fmt, W, H = resolve_format(cfg)   # this edit's own size (the module's W, H stay the short default)
+    L = layout(fmt, W, H)
     # words
     if isinstance(cfg.get("words"), list):
         words = cfg["words"]
@@ -672,36 +873,94 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
             scenes[name] = Scene(f)
         return scenes[name]
 
-    # Pre-flight validation: resolve every scene, camera MP4, event anchor, graphic, and sound BEFORE encoding
+    # Pre-flight validation: resolve every scene, camera MP4, event anchor, graphic, and sound BEFORE encoding, and
+    # measure every source (ffprobe): its shape against the video's, and whether it lasts as long as its shot
+    warns, probed, mismatched = [], {}, {}
+
+    def video(path):
+        if path not in probed:
+            probed[path] = probe(path)
+        return probed[path]
+
+    def fit(label, path, ss, need, speed):
+        """(start, seconds of the shot its video can't fill) for reading *need* seconds of *path* from *ss*: warns if
+        the video runs out (that time is then filled by holding its last frame: hold())"""
+        p = video(path)
+        if p is None:
+            return ss, 0.0
+        length = p[2]
+        if ss > length - 0.1:
+            new = max(0.0, length - 0.5)
+            warns.append(f'{label} starts at {ss:.2f} s but the video is only {length:.2f} s long: it shows from {new:.2f} s '
+                         f'instead (fix "start", or export the camera longer)')
+            ss = new
+        missing = ss + need - length
+        if missing > 0.02:
+            warns.append(f"{label} needs {need:.2f} s of video from {ss:.2f} s but only {length - ss:.2f} s is left: "
+                         f"{missing:.2f} s missing, so its last frame is held for {missing / speed:.2f} s (start earlier, "
+                         f"or export the camera longer)")
+            return ss, missing / speed
+        return ss, 0.0
+
+    def shape(label, k, wh):
+        if wh and not formats.aspect_close(wh, (W, H)):
+            mismatched.setdefault(label, [wh, []])[1].append(k + 1)
+
+    def source(spec, what):
+        sc_name, cam = spec.split("/", 1)
+        sc = scene(sc_name)
+        f = sc.dir / f"{cam}.mp4"
+        if not f.exists():
+            sys.exit(f"no video {f} (was the camera exported?)" + (f" ({what})" if what else ""))
+        return sc, cam, f
+
     resolved_shots = []
     for k, s in enumerate(shots):
         d = (shots[k + 1]["t"] if k + 1 < len(shots) else total) - s["t"]
-        sc_name, cam = s["src"].split("/", 1)
-        sc = scene(sc_name)
-        src = sc.dir / f"{cam}.mp4"
-        if not src.exists():
-            sys.exit(f"no video {src} (was the camera exported?)")
-        ss = max(0.0, sc.seconds(cam, s.get("start", 0)))
-        split_ss = None
+        speed = float(s.get("speed", 1.0))
+        sc, cam, src = source(s["src"], "")
+        c = sc.cams.get(cam, {})
+        pov_crop = fmt == "short" and bool(c.get("pov", False)) and c.get("width") == 1620
+        ss, held = fit(f"shot {k + 1} ({s['src']})", src, max(0.0, sc.seconds(cam, s.get("start", 0))), d * speed, speed)
+        # hold: seconds of last frame added (a little more than missing; the shot is cut to length anyway)
+        r = {"d": d, "speed": speed, "sc": sc, "cam": cam, "src": src, "ss": ss, "held": held,
+             "hold": held + 0.25 if held else 0.0, "pov_crop": pov_crop}
+        p = video(src)
+        if p:
+            shape(s["src"], k, (1080, 1920) if pov_crop else p[:2])
         if s.get("split"):
             sp = s["split"]
-            ssc_name, scam = sp["src"].split("/", 1)
-            ssc = scene(ssc_name)
-            split_src = ssc.dir / f"{scam}.mp4"
-            if not split_src.exists():
-                sys.exit(f"no video {split_src} (was the camera exported?)")
-            split_ss = max(0.0, ssc.seconds(scam, sp.get("start", s.get("start", 0))))
-        band_ss = None
+            ssc, scam, split_src = source(sp["src"], f"split of shot {k + 1}")
+            sss, sheld = fit(f"shot {k + 1} split ({sp['src']})", split_src,
+                             max(0.0, ssc.seconds(scam, sp.get("start", s.get("start", 0)))), d * speed, speed)
+            r["split"] = {"src": split_src, "ss": sss, "hold": sheld + 0.25 if sheld else 0.0}
+            p = video(split_src)
+            if p:
+                shape(sp["src"], k, p[:2])
         if s.get("band"):
-            bsc_name, bcam = s["band"].split("/", 1)
-            bsc = scene(bsc_name)
-            band_src = bsc.dir / f"{bcam}.mp4"
-            if not band_src.exists():
-                sys.exit(f"no video {band_src} (was the camera exported?)")
-            band_ss = max(0.0, bsc.seconds(bcam, s.get("start", 0)))
-        resolved_shots.append((d, sc, cam, src, ss, split_ss, band_ss))
+            bsc, bcam, band_src = source(s["band"], f"band of shot {k + 1}")
+            bss, bheld = fit(f"shot {k + 1} band ({s['band']})", band_src,
+                             max(0.0, bsc.seconds(bcam, s.get("start", 0))), d * speed, speed)
+            bc = bsc.cams.get(bcam, {})
+            p = video(band_src)
+            if p:
+                bsize = p[:2]
+            elif bc.get("width") and bc.get("height"):
+                bsize = (int(bc["width"]), int(bc["height"]))
+            else:
+                pv = formats.FORMATS[fmt]["pov"]
+                bsize = (pv["width"], pv["height"])
+            r["band"] = {"src": band_src, "ss": bss, "hold": bheld + 0.25 if bheld else 0.0, "hud": hud_band(fmt, W, H, L, bsize, bc.get("guiScale", 5))}
+        resolved_shots.append(r)
+    there = "the " + fmt + " format" if formats.aspect_close((W, H), formats.size(fmt)) else f"{W}x{H}"
+    for label, (wh, nums) in mismatched.items():
+        warns.append(f"{'shot' if len(nums) == 1 else 'shots'} {', '.join(map(str, nums))}: {label} is {wh[0]}x{wh[1]} "
+                     f"({formats.aspect_label(*wh)}) but this edit is {fmt} ({formats.aspect_label(W, H)}): it will be "
+                     f"centre-cropped; re-export the camera in {there}")
 
     cc = cfg.get("captions", {})
+    if cc is False or cc is None:
+        cc = {"style": "none"}
     style = cc.get("style", "minecraft")
     gfx = cfg.get("graphics", [])
     sheet = font_sheet() if (style == "minecraft" or gfx) else None
@@ -724,60 +983,25 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
         t = float(at) if isinstance(at, (int, float)) else phrase_time(words, at)
         resolved_sounds.append((sd, t))
 
+    for w in warns:
+        print(f"WARN {w}")
     if check_only:
-        print(f"edit check OK: {len(shots)} shots, {len(resolved_gfx)} graphics, {len(resolved_sounds)} sounds, {total:.2f} s")
+        print(f"edit check OK: {fmt} {W}x{H} ({formats.aspect_label(W, H)}), {len(shots)} shots, {len(resolved_gfx)} graphics, "
+              f"{len(resolved_sounds)} sounds, {total:.2f} s" + (f", {len(warns)} warnings" if warns else ""))
         return
 
     parts = []
     for k, s in enumerate(shots):
-        d, sc, cam, src, ss, sss, bss = resolved_shots[k]
-        speed = float(s.get("speed", 1.0))
-        pov = sc.cams.get(cam, {}).get("pov", False)
-        ins = ["-ss", f"{ss:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(src)]
-        top = ("crop=1080:1920:270:960," if pov and sc.cams.get(cam, {}).get("width") == 1620 else "") + f"scale={W}:{H},setsar=1,setpts=(PTS-STARTPTS)/{speed},fps={FPS}"
-        if s.get("whip"):        # the incoming half of the whip: 2 frames of heavy motion blur on the game picture
-            top += ",gblur=sigma=55:sigmaV=1.5:enable='lt(t,0.067)'"
-        if k + 1 < len(shots) and shots[k + 1].get("whip"):
-            top += f",gblur=sigma=55:sigmaV=1.5:enable='gt(t,{d - 0.067:.3f})'"
-        fc = f"[0:v]{top}[top]"
-        last = "top"
-        if s.get("split"):   # two views side by side: the middle half of each
-            sp = s["split"]
-            ssc_name, scam = sp["src"].split("/", 1)
-            ssc = scene(ssc_name)
-            ins += ["-ss", f"{sss:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(ssc.dir / f"{scam}.mp4")]
-            ni = len([x for x in ins if x == "-i"]) - 1
-            fc += (f";[top]crop=540:1920:270:0[ta];[{ni}:v]scale={W}:{H},setsar=1,setpts=(PTS-STARTPTS)/{speed},fps={FPS},crop=540:1920:270:0[tb]"
-                   f";[ta][tb]hstack=2,drawbox=x=538:y=0:w=4:h=1920:color=white@0.9:t=fill[split]")
-            last = "split"
-        if s.get("band"):
-            bsc_name, bcam = s["band"].split("/", 1)
-            bsc = scene(bsc_name)
-            ins += ["-ss", f"{bss:.3f}", "-t", f"{d * speed + 0.2:.3f}", "-i", str(bsc.dir / f"{bcam}.mp4")]
-            # the real HUD from a 1620x2880 first-person export (HUD at 5x): hearts, XP bar and level, hotbar; doubled
-            bi = len([x for x in ins if x == "-i"]) - 1
-            fc += (f";[{bi}:v]crop=540:210:330:2670,scale=1080:420:flags=neighbor,setpts=(PTS-STARTPTS)/{speed}[band]"
-                   f";[{last}][band]overlay=0:1310:shortest=1[vb]")
-            last = "vb"
-        post = [f"fps={FPS}"]
-        # impact shake and zoom punch (seconds into this shot), done as one per-frame zoom/pan
-        shakes, punches = [float(x) for x in s.get("shake", [])], [float(x) for x in s.get("punch", [])]
-        if shakes or punches:
-            z = "1.05" if shakes else "1"
-            for pt in punches:
-                z += f"+if(gte(in_time,{pt:.3f}),0.12*exp(-(in_time-{pt:.3f})*9),0)"
-            sx = "".join(f"+if(gte(in_time,{st:.3f}),26*sin(in_time*61)*exp(-(in_time-{st:.3f})*7),0)" for st in shakes)
-            sy = "".join(f"+if(gte(in_time,{st:.3f}),26*cos(in_time*53)*exp(-(in_time-{st:.3f})*7),0)" for st in shakes)
-            post.append(f"zoompan=z='{z}':x='iw/2-(iw/zoom/2){sx}':y='ih/2-(ih/zoom/2){sy}':d=1:s={W}x{H}:fps={FPS}")
-        if s.get("grade"):
-            post.append(s["grade"])
-        fc += f";[{last}]{','.join(post)}[vo];[0:a]atempo={max(0.5, speed)},aresample=48000,apad[ao]"
+        r = resolved_shots[k]
+        ins, fc = shot_graph(s, r, k + 1 < len(shots) and bool(shots[k + 1].get("whip")), (W, H), L)
         p = Path(tmp) / f"s{k:02d}.mp4"
-        run(["ffmpeg", "-v", "error", "-y", *ins, "-filter_complex", fc, "-map", "[vo]", "-map", "[ao]", "-t", f"{d:.3f}",
+        run(["ffmpeg", "-v", "error", "-y", *ins, "-filter_complex", fc, "-map", "[vo]", "-map", "[ao]", "-t", f"{r['d']:.3f}",
              "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(p)])
         parts.append(p)
-        print(f"shot {k + 1}: {s['t']:6.2f}-{s['t'] + d:6.2f} s  {s['src']} from {ss:.2f} s"
-              + (f" + HUD {s['band']}" if s.get('band') else "") + (" whip" if s.get('whip') else "") + (f" x{speed}" if speed != 1 else ""))
+        speed = r["speed"]
+        print(f"shot {k + 1}: {s['t']:6.2f}-{s['t'] + r['d']:6.2f} s  {s['src']} from {r['ss']:.2f} s"
+              + (f" + HUD {s['band']}" if s.get('band') else "") + (" whip" if s.get('whip') else "") + (f" x{speed}" if speed != 1 else "")
+              + (f" (last frame held {r['held']:.2f} s)" if r.get("held") else ""))
     lst = Path(tmp) / "list.txt"
     # forward slashes (ffmpeg takes them on Windows too) and ' escaped, so any folder name works in the list
     lst.write_text("".join("file '" + p.as_posix().replace("'", "'\\''") + "'\n" for p in parts), encoding="utf-8")
@@ -785,7 +1009,7 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(joined)])
     bursts = [s["t"] for s in shots if s.get("burst")]
     if bursts:   # white pixel bursts over those cuts (drawn once, laid over each)
-        bmov = pixel_burst(Path(tmp) / "burst")
+        bmov = pixel_burst(Path(tmp) / "burst", size=(W, H))
         for bi, bt in enumerate(bursts):
             o = Path(tmp) / f"burst{bi}.mp4"
             run(["ffmpeg", "-v", "error", "-y", "-i", str(joined), "-itsoffset", f"{max(0.0, bt - 2 / FPS):.3f}", "-i", str(bmov),
@@ -794,12 +1018,12 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
             joined = o
 
     # captions
-    keys, ycap, maxw = {norm(k): v for k, v in cc.get("keywords", {}).items()}, cc.get("y", 1150), cc.get("max_words", 3)
+    keys, ycap, maxw = {norm(k): v for k, v in cc.get("keywords", {}).items()}, cc.get("y", L["cap_y"]), cc.get("max_words", L["max_words"])
     if style == "minecraft" and sheet is None:
         print("note: Minecraft font not found (start the game once or pass --mc-dir); using plain captions")
         style = "plain"
     chunks, cur = [], []
-    for i, w in enumerate(words):
+    for i, w in enumerate(words if style != "none" else []):
         cur.append(i)
         if (w.get("w") and w["w"][-1] in ".,:;?!") or len(cur) == maxw or i == len(words) - 1:
             chunks.append(cur)
@@ -810,11 +1034,11 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
         t1 = words[chunks[ci + 1][0]]["t0"] - CAP_LEAD if ci + 1 < len(chunks) else min(total, words[ch[-1]]["t1"] + 0.6)
         ws = [(re.sub(r"[.,:;?!\"]+$", "", re.sub(r"^[\"']+", "", words[i]["w"])).upper(), keys.get(norm(words[i]["w"]), "w")) for i in ch]
         if style == "minecraft":
-            im = mc_caption(sheet, ws, 7)
-            if im.width > 1000:
-                im = mc_caption(sheet, ws, 5)
+            im = mc_caption(sheet, ws, L["cap_scale"])
+            if im.width > L["cap_max_w"]:
+                im = mc_caption(sheet, ws, L["cap_small"])
         else:
-            im = plain_caption(ws)
+            im = plain_caption(ws, L["cap_font"])
         p = Path(tmp) / f"c{ci:03d}.png"
         im.save(p)
         ovl.append((t0, t1, p))
@@ -847,7 +1071,7 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
             fx_windows.append([round(s["t"] + float(pt), 3), round(s["t"] + float(pt) + 0.6, 3), "punch"])
     if resolved_gfx:
         for gi, (g, t0, t1) in enumerate(resolved_gfx):
-            mov = render_graphic(g, sheet, t1 - t0, Path(tmp) / f"g{gi}")
+            mov = render_graphic(g, sheet, t1 - t0, Path(tmp) / f"g{gi}", size=(W, H), lay=L)
             o = Path(tmp) / f"gv{gi}.mp4"
             run(["ffmpeg", "-v", "error", "-y", "-i", str(cur_v), "-itsoffset", f"{t0:.3f}", "-i", str(mov), "-filter_complex",
                  "[0:v][1:v]overlay=0:0:eof_action=pass[v]", "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-crf", "16", "-preset", "fast",
@@ -896,22 +1120,29 @@ def build(cfg, here, voice, out, scenes_dir, tmp, check_only=False):
     run(["ffmpeg", "-v", "error", "-y", *ins, "-filter_complex", ";".join(fl), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
          "-ar", "48000", "-b:a", "192k", "-t", f"{total:.3f}", "-movflags", "+faststart", str(out)])
 
-    # a frame just after every cut, to check before anyone watches it
+    # a frame just after every cut, to check before anyone watches it (thumbnails in the video's own shape)
+    tw, th = thumb_size(W, H)
     ims = []
     for k, s in enumerate(shots):
         p = Path(tmp) / f"k{k}.png"
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{min(total - 0.05, s['t'] + 0.3):.3f}", "-i", str(out), "-frames:v", "1", "-vf", "scale=216:384", str(p)])
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{min(total - 0.05, s['t'] + 0.3):.3f}", "-i", str(out), "-frames:v", "1", "-vf", f"scale={tw}:{th}", str(p)])
         ims.append(Image.open(p).convert("RGB"))
     cols = min(8, len(ims))
-    sheet_img = Image.new("RGB", (216 * cols, 384 * ((len(ims) + cols - 1) // cols)))
+    sheet_img = Image.new("RGB", (tw * cols, th * ((len(ims) + cols - 1) // cols)))
     for i, im in enumerate(ims):
-        sheet_img.paste(im, ((i % cols) * 216, (i // cols) * 384))
+        sheet_img.paste(im, ((i % cols) * tw, (i // cols) * th))
     sheet_path = out.with_name(out.stem + "_cuts.png")
     out.with_name(out.stem + "_fx.json").write_text(json.dumps({"skip": fx_windows}, indent=0))
     sheet_img.save(sheet_path)
     lufs = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True).stderr
     m = re.findall(r"I:\s+(-?[\d.]+) LUFS", lufs)
-    print(f"wrote {out}: {dur(out):.2f} s, {len(shots)} shots, {m[-1] if m else '?'} LUFS; frames at each cut: {sheet_path}")
+    print(f"wrote {out} ({fmt} {W}x{H}): {dur(out):.2f} s, {len(shots)} shots, {m[-1] if m else '?'} LUFS; frames at each cut: {sheet_path}")
+    try:   # QA on the finished video: voice cut off, long pauses, flash cuts, loudness ... (informs, never stops the edit)
+        import qa
+        qa.print_report(qa.check_edit(out, {**cfg, "format": fmt, "size": [W, H]}, words=words, shots=shots,
+                                      here=here, total=total))
+    except Exception as e:
+        print(f"QA: check couldn't run ({e})")
 
 
 if __name__ == "__main__":

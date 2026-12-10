@@ -1022,7 +1022,8 @@ def tooltip(v):
     """An item's hover tooltip floating in the air, like the game's own: a title, grey lines, and a durability bar that
     can drain ("drain": {"t", "to", "ticks"}). Lines: [["Unbreaking III", "gray"], ...].
     "size" 0.2 (default) is about 2.6 blocks wide: it fills a vertical Short's width from about 4 blocks away; 0.3 needs
-    about 6 blocks. Too big for the shot and it runs off the sides."""
+    about 6 blocks. Too big for the shot and it runs off the sides. A wide 16:9 frame is about 3x wider at the same
+    distance (fov is vertical): there it fills about a third of the width from 4 blocks, so go closer or bigger."""
     at, t0 = v["at"], int(v.get("t", 0))
     title, tcol = v.get("title", "Diamond Pickaxe"), v.get("title_color", "aqua")
     lines = v.get("lines", [])

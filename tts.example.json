@@ -24,6 +24,11 @@
       "model": "tts-1",
       "voice": "alloy"
     },
+    "qwen3": {
+      "backend": "dashscope",
+      "voice": "Ryan",
+      "language": "English"
+    },
     "custom": {
       "command": "my-tts --text {text_file} --out {out_file} --voice {voice} --speed {speed}"
     },

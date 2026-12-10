@@ -28,6 +28,7 @@
 
 ### Pace and length
 - **3.8-4.0 words a second.** 50 s ≈ 200 words, 30 s ≈ 115 words. Slower reads as boring on Shorts.
+  (A wide long-form video is slower, ~2.6-3.0 words a second: check it with `--format wide`, see `references/wide.md`.)
 - A single fact needs 80-95 words (~25 s). A myth or a story needs 100-200. Past ~95 words, every sentence needs a
   new picture.
 - One idea per sentence. Short sentences. A list of three can go fast (one shot per item).
@@ -63,7 +64,7 @@
 - Rarest/most: hook with the final number → climb from common to rare → the twist that's rarer than anyone guessed.
 - Myth bust: "You think X." → "Actually Y." → proof → the twist.
 
-## Part 3: Proofread (after `python3 scripts/check_script.py script.txt --wps 4.0` passes; `python` on Windows)
+## Part 3: Proofread (after `python3 mcs.py script <project>` passes, which runs `scripts/check_script.py` with the project's format; `python` on Windows)
 Check by hand:
 1. **No two sentences in a row start with the same word**, and crutch words ("But", "So", "Now", "secretly",
    "actually") appear at most once or twice in the whole script.

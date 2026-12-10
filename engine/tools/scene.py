@@ -5,8 +5,12 @@
   python3 tools/scene.py doctor              check everything is in place; exit 1 if something required is missing
   python3 tools/scene.py start               start the game in the background and wait until it's ready for plans
       --headless        run inside a virtual X11 display (xvfb-run) on Linux
+  python3 tools/scene.py check PLAN.json ... fast offline check of the plans (no game): sizes, cameras, skins
+      --format short|wide   the format of plans that set neither "format" nor an export size (default short)
   python3 tools/scene.py run PLAN.json ...   record + export each plan: out/<plan name>/ gets replay.zip, log.json,
                                              <camera>.mp4 and frames/
+      --format short|wide   the format of plans that set neither "format" nor an export size (default short):
+                        short = 1080x1920 (9:16 YouTube Short), wide = 1920x1080 (16:9 long-form video)
       --record          only record (replay + log), no videos
       --export          only export the cameras again from out/<name>/replay.zip (e.g. after editing cameras.json)
       --preview         framing check before the real export: every camera without shaders, quarter size, 10 fps,
@@ -18,6 +22,10 @@
       --headless        run inside a virtual X11 display (xvfb-run) on Linux
   python3 tools/scene.py status              is the game running, who holds the lock, what's in the inbox
   python3 tools/scene.py stop                close the game
+
+Formats: a plan's top-level "format" ("short" or "wide", tools/formats.py) sets its export size; an explicit
+"export": {"width", "height"} always wins. The size is always written into the plan the game receives
+(run/scene-engine/expanded/<plan>.json), since the game alone would default to 1080x1920.
 
 How it works: the game runs the mod in watch-folder mode. This script copies each plan into
 run/scene-engine/inbox/, waits for run/scene-engine/out/<name>/status.json to say "done" or "failed", checks the
@@ -41,6 +49,10 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import formats  # noqa: E402  (tools/formats.py: the video formats, standard library only)
 
 ROOT = Path(__file__).resolve().parent.parent
 RUN = ROOT / "run"
@@ -962,11 +974,12 @@ def small(c):
 
 
 def preview_plan(path, d):
-    """the same plan with a light export: no shaders, quarter size, 10 fps"""
+    """the same plan with a light export: no shaders, quarter size (of the plan's real size), 10 fps"""
     p = json.loads(json.dumps(d))
     x = p.get("export", {})
-    p["export"] = {**x, "shaders": False, "width": max(16, int(x.get("width", 1080)) // PREVIEW_SCALE // 2 * 2),
-                   "height": max(16, int(x.get("height", 1920)) // PREVIEW_SCALE // 2 * 2), "fps": PREVIEW_FPS}
+    w, h = formats.plan_size(p)
+    p["export"] = {**x, "shaders": False, "width": max(16, int(w) // PREVIEW_SCALE // 2 * 2),
+                   "height": max(16, int(h) // PREVIEW_SCALE // 2 * 2), "fps": PREVIEW_FPS}
     p["cameras"] = [small(c) for c in p.get("cameras", [])]
     dest = ENGINE / "expanded" / f"{path.stem}.preview.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -979,6 +992,7 @@ def contact_sheets(gout, dest, d):
     import re
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
+    pw, ph = formats.plan_size(d)
     for c in d.get("cameras", []):
         src = gout / f"{c['name']}.mp4"
         if not src.exists():
@@ -991,7 +1005,9 @@ def contact_sheets(gout, dest, d):
         if dur <= 0:
             continue
         sheet = dest / f"{c['name']}_sheet.jpg"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-vf", f"fps=8/{dur:.3f},scale=270:-2,tile=8x1",
+        # tall frames 270 px wide, wide frames 270 px tall: the same size of picture either way
+        thumb = "scale=-2:270" if formats.is_wide(c.get("width") or pw, c.get("height") or ph) else "scale=270:-2"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4), "-vf", f"fps=8/{dur:.3f},{thumb},tile=8x1",
                         "-frames:v", "1", "-q:v", "3", str(sheet)], capture_output=True)
         times = ", ".join(f"{dur * (k + 0.5) / 8:.1f}" for k in range(8))
         say(f"  preview {c['name']}: {sheet}  (frames at {times} s)")
@@ -999,11 +1015,44 @@ def contact_sheets(gout, dest, d):
         "they should be. Fix cameras in out/<name>/cameras.json and --preview again; real export only once they're right.")
 
 
-def load_plans(plan_paths, write_expanded=True):
-    """Read and expand a list of plan JSON paths into [(path, name, dict), ...]."""
+def apply_format(d, default=None):
+    """Writes the plan's format and export size into *d* (in place): "format" from the plan, else the shape of its
+    export size, else *default* (scene.py --format), else short; "export" width/height from that format wherever the
+    plan doesn't set them (an explicit size always wins). The game reads only export.width/height and would default
+    to 1080x1920, so the plan it gets must carry them. Returns True if anything was added or changed."""
+    before = json.dumps({"format": d.get("format"), "export": d.get("export")}, sort_keys=True)
+    x = d.get("export")
+    if x is None:
+        x = {}
+    if not isinstance(x, dict):
+        raise ValueError('"export" must be an object, e.g. {"width": 1920, "height": 1080, "fps": 30}')
+    fmt = formats.plan_format(d, default)          # ValueError on an unknown format
+    fw, fh = formats.size(fmt)
+    x = dict(x)
+    if x.get("width") is None:
+        x["width"] = fw
+    if x.get("height") is None:
+        x["height"] = fh
+    d["export"] = x
+    d["format"] = fmt
+    return json.dumps({"format": d.get("format"), "export": d.get("export")}, sort_keys=True) != before
+
+
+def load_plans(plan_paths, write_expanded=True, default_format=None):
+    """Read and expand a list of plan JSON paths into [(path, name, dict), ...].
+
+    Every plan comes out with its "format" and export size filled in (apply_format; *default_format* is the
+    format of plans that set neither). A plan that had anything added (visuals, moves, sugar, its size) is written
+    to run/scene-engine/expanded/<file> (with write_expanded) and that copy is the path returned, so the file the
+    game reads carries the size too."""
     plans = []
     sys.path.insert(0, str(ROOT / "tools"))
     import visuals
+    if default_format is not None:
+        try:
+            default_format = formats.normalize(default_format)
+        except ValueError as e:
+            raise SystemExit(f"--format: {e}")
     for p in plan_paths:
         orig_path = Path(p).resolve()
         try:
@@ -1013,11 +1062,18 @@ def load_plans(plan_paths, write_expanded=True):
         if not isinstance(d, dict):
             raise SystemExit(f"plan {p} must be a JSON object")
         path = orig_path
+        changed = False
         if visuals.needs_expand(d):
             try:
                 d = visuals.expand(d)
             except Exception as e:
                 raise SystemExit(f"plan {p}: failed expanding visuals/moves: {e}")
+            changed = True
+        try:
+            changed = apply_format(d, default_format) or changed
+        except ValueError as e:
+            raise SystemExit(f"plan {p}: {e}")
+        if changed:
             # looks paths stay relative to the original plan's folder
             if d.get("looks"):
                 lk = dict(d["looks"])
@@ -1025,7 +1081,9 @@ def load_plans(plan_paths, write_expanded=True):
                     if lk.get(key):
                         lk[key] = str((orig_path.parent / lk[key]).resolve())
                 if lk.get("people"):
-                    lk["people"] = {k: str((orig_path.parent / (v["skin"] if isinstance(v, dict) else v)).resolve()) for k, v in lk["people"].items()}
+                    lk["people"] = {k: ((({**v, "skin": str((orig_path.parent / v["skin"]).resolve())} if v.get("skin") else v)
+                                         if isinstance(v, dict) else str((orig_path.parent / v).resolve())))
+                                    for k, v in lk["people"].items()}
                 if lk.get("textures"):
                     lk["textures"] = {k: str((orig_path.parent / v).resolve()) for k, v in lk["textures"].items()}
                 d["looks"] = lk
@@ -1038,25 +1096,64 @@ def load_plans(plan_paths, write_expanded=True):
     return plans
 
 
+def _pixels(v):
+    """True for a usable frame size: a positive whole number of pixels."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 and float(v) == int(v)
+
+
+def _size_txt(w, h):
+    return f"{int(w)}x{int(h)} ({formats.aspect_label(w, h)})"
+
+
 def validate_plans(plans):
-    """Fast pre-flight validation of expanded plans before starting Minecraft."""
-    errors = []
+    """Fast pre-flight validation of expanded plans before starting Minecraft. Fails (SystemExit) on errors; prints
+    warnings ("WARN ...") and returns them as a list."""
+    errors, warns = [], []
     for path, name, d in plans:
         label = f"{name} ({path.name})"
         length = d.get("length")
         if not isinstance(length, (int, float)) or length <= 0:
             errors.append(f"{label}: 'length' must be a positive number of ticks")
+        # the frame size: the export's, and any camera's own
+        x = d.get("export") if isinstance(d.get("export"), dict) else {}
+        pw, ph = x.get("width"), x.get("height")
+        plan_ok = _pixels(pw) and _pixels(ph)
+        if not plan_ok:
+            errors.append(f"{label}: export width/height must be positive whole numbers of pixels (got {pw!r} x {ph!r})")
+        else:
+            if int(pw) % 2 or int(ph) % 2:
+                warns.append(f"{label}: export size {int(pw)}x{int(ph)} is odd; video encoders want even sizes")
+            if d.get("format"):
+                try:
+                    fw, fh = formats.size(d["format"])
+                    if not formats.aspect_close((pw, ph), (fw, fh)):
+                        warns.append(f"{label}: \"format\": \"{d['format']}\" is {_size_txt(fw, fh)} but \"export\" says "
+                                     f"{_size_txt(pw, ph)}: the explicit export size wins")
+                except ValueError as e:
+                    errors.append(f"{label}: {e}")
         watch_set = {str(w).replace("minecraft:", "") for w in (d.get("watch") or [])}
         cams = d.get("cameras") or []
         if not isinstance(cams, list):
             errors.append(f"{label}: 'cameras' must be a list")
             cams = []
         seen_cams = set()
+        cam_sizes = {}
         for idx, c in enumerate(cams):
             if not isinstance(c, dict):
                 errors.append(f"{label}: camera #{idx + 1} must be an object")
                 continue
             cname = c.get("name")
+            cw, ch = c.get("width", pw), c.get("height", ph)
+            if ("width" in c or "height" in c) and not (_pixels(cw) and _pixels(ch)):
+                errors.append(f"{label}: camera '{cname or idx + 1}' width/height must be positive whole numbers of pixels "
+                              f"(got {cw!r} x {ch!r})")
+            elif _pixels(cw) and _pixels(ch):
+                cam_sizes[cname or f"#{idx + 1}"] = (int(cw), int(ch))
+                if c.get("pov") and plan_ok and formats.plan_format(d) == "short" and (int(cw), int(ch)) != (1620, 2880):
+                    pv = formats.FORMATS["short"]["pov"]
+                    warns.append(f"{label}: pov camera '{cname or idx + 1}' exports at {int(cw)}x{int(ch)}: in a Short give it "
+                                 f"\"width\": {pv['width']}, \"height\": {pv['height']}, \"guiScale\": {pv['guiScale']} "
+                                 f"(a big HUD; edit.py crops the shot back to 1080x1920 and its \"band\" expects that size)")
             if not cname or not isinstance(cname, str):
                 errors.append(f"{label}: camera #{idx + 1} is missing 'name'")
             elif cname in seen_cams:
@@ -1076,6 +1173,12 @@ def validate_plans(plans):
                             errors.append(
                                 f"{label}: camera '{cname or idx + 1}' frames '{subj}' which is not in \"watch\""
                             )
+        if plan_ok:
+            other = {n: wh for n, wh in cam_sizes.items() if not formats.aspect_close(wh, (pw, ph))}
+            if other:
+                warns.append(f"{label}: cameras mix aspects: the plan exports {_size_txt(pw, ph)} but "
+                             + ", ".join(f"'{n}' is {_size_txt(*wh)}" for n, wh in other.items())
+                             + "; the edit centre-crops any camera whose shape differs from the video's")
         lk = d.get("looks") or {}
         base = path.parent
         if lk.get("skin") and not (base / lk["skin"]).resolve().exists():
@@ -1087,21 +1190,33 @@ def validate_plans(plans):
         for tex, f in (lk.get("textures") or {}).items():
             if not (base / f).resolve().exists():
                 errors.append(f"{label}: looks.textures['{tex}'] not found: {f}")
+    for w in warns:
+        say(f"WARN {w}")
     if errors:
         raise SystemExit("plan validation failed:\n  " + "\n  ".join(errors))
+    return warns
 
 
 def check(args):
-    plans = load_plans(args.plans, write_expanded=False)
+    plans = load_plans(args.plans, write_expanded=False, default_format=getattr(args, "format", None))
     validate_plans(plans)
     for path, name, d in plans:
-        cams = len(d.get("cameras") or [])
-        say(f"OK {name}: length={d.get('length')}t ({d.get('length', 0) / 20:.1f}s), cameras={cams}, watch={d.get('watch') or []}")
+        cams = d.get("cameras") or []
+        w, h = formats.plan_size(d)
+        say(f"OK {name}: {d.get('format')} {_size_txt(w, h)}, length={d.get('length')}t ({d.get('length', 0) / 20:.1f}s), "
+            f"cameras={len(cams)}, watch={d.get('watch') or []}")
+        for c in cams:
+            if isinstance(c, dict) and c.get("pov"):
+                cw, ch = int(c.get("width", w)), int(c.get("height", h))
+                ask = int(c.get("guiScale", 5))     # Exporter.java's default
+                got = formats.gui_scale(cw, ch, ask)
+                say(f"   pov '{c.get('name')}': {cw}x{ch}, HUD at guiScale {got}"
+                    + (f" (asked {ask}; Minecraft allows at most {got} at this size)" if got < ask else ""))
     return 0
 
 
 def run(args):
-    plans = load_plans(args.plans, write_expanded=True)
+    plans = load_plans(args.plans, write_expanded=True, default_format=getattr(args, "format", None))
     validate_plans(plans)
     out_root = Path(args.out).resolve() if args.out else ROOT / "out"
     started_here = not game_running()
@@ -1109,6 +1224,7 @@ def run(args):
     use_headless = bool(getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS"))
     start(args, quiet=True, username=username, looks=looks, headless=use_headless)
     failed = []
+    qa_reports = []
     try:
         for path, name, d in plans:
             say(f"== {name} ({path.name})")
@@ -1206,6 +1322,14 @@ def run(args):
                                 "(camera keys too far apart or uneven, a prop or entity jumping), then --export again.")
                     except Exception:
                         say("  smooth: check failed to run: " + (sm.stderr.strip()[-300:] or "no output"))
+            try:   # QA: teleports, jitter, too-fast motion, black/flat/flickering video ... (informs, never stops the run)
+                sys.path.insert(0, str(ROOT / "tools"))
+                import qa
+                rep = qa.check_scene(out)
+                qa.print_report(rep, say=lambda s: say("  " + s))
+                qa_reports.append(rep)
+            except Exception as e:
+                say(f"  QA: check couldn't run ({e})")
             log = json.loads((out / "log.json").read_text())
             for e in log.get("events", []):
                 say(f"    t={e.get('t')} {e.get('name')}")
@@ -1214,10 +1338,27 @@ def run(args):
     finally:
         if started_here and not args.keep_open:
             stop(None)
+    if qa_reports:
+        try:
+            import qa
+            say(qa.summarize(qa_reports))
+        except Exception as e:
+            say(f"QA: summary couldn't run ({e})")
     if failed:
         say(f"FAILED: {', '.join(failed)}")
         return 1
     return 0
+
+
+FORMAT_HELP = ("short (1080x1920, 9:16 YouTube Short) or wide (1920x1080, 16:9 long-form video): the format of plans "
+               "that set neither \"format\" nor an export size (default short)")
+
+
+def _format_arg(v):
+    try:
+        return formats.normalize(v)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
 
 
 def main():
@@ -1234,6 +1375,7 @@ def main():
     sub.add_parser("doctor")
     ck = sub.add_parser("check", help="fast offline validation of plan JSONs before launching Minecraft")
     ck.add_argument("plans", nargs="+")
+    ck.add_argument("--format", type=_format_arg, help=FORMAT_HELP)
     s = sub.add_parser("start")
     s.add_argument("--wait-lock", type=int, default=0)
     s.add_argument("--headless", action="store_true", help="run in a virtual X11 display (xvfb-run) on Linux")
@@ -1250,6 +1392,7 @@ def main():
     r.add_argument("--wait-lock", type=int, default=0)
     r.add_argument("--out", help="where results go (default: out/ in this project)")
     r.add_argument("--headless", action="store_true", help="run in a virtual X11 display (xvfb-run) on Linux")
+    r.add_argument("--format", type=_format_arg, help=FORMAT_HELP)
     a = ap.parse_args()
     rc = {"setup": setup, "doctor": doctor, "check": check, "start": start, "stop": stop, "status": status, "run": run}[a.cmd](a)
     sys.exit(rc or 0)

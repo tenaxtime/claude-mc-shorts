@@ -18,8 +18,11 @@ A plan camera can say WHAT to film instead of WHERE the camera goes:
   fov       on the camera, as usual (default 60). Narrower = flatter, more "telephoto".
   smooth    ticks of smoothing on the subjects' movement (default 6), so the camera glides instead of jittering.
 
-The camera keeps everything in a 9:16 frame (or the camera's own width/height), never closer than 2 blocks, never
+The camera keeps everything in the video's frame: the plan's export size (its "format": short = 1080x1920, 9:16;
+wide = 1920x1080, 16:9; see tools/formats.py) or the camera's own width/height. Never closer than 2 blocks, never
 below the subjects' feet. It does not check walls: on a cluttered set, pick angles with a clear view.
+In a tall 9:16 frame the subjects' width usually decides the distance; in a 16:9 frame their height does, so a "size"
+comes out closer and wider: "full" fills most of a 16:9 frame's height, "wide" puts the subject at about half of it.
 
 Usage: frame_cameras.py PLAN.json LOG.json OUT_CAMERAS.json [--base CAMERAS.json]
 Writes every camera of the plan (or of --base) to OUT_CAMERAS.json, with frame cameras turned into "keys".
@@ -27,7 +30,11 @@ tools/scene.py runs this by itself before each export.
 """
 import json
 import math
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import formats  # noqa: E402  (the video formats: the default frame size of a plan)
 
 HEIGHTS = {"player": 1.8, "creeper": 1.7, "zombie": 1.95, "husk": 1.95, "drowned": 1.95, "skeleton": 1.99,
            "stray": 1.99, "spider": 0.9, "enderman": 2.9, "witch": 1.95, "villager": 1.95, "pillager": 1.95,
@@ -152,8 +159,9 @@ def resolve(cam, plan, log):
     e0, e1 = pair(fr.get("height"), 10)
     fov = float(cam.get("fov", 60))
     w = int(fr.get("smooth", 6))
-    width = cam.get("width", plan.get("export", {}).get("width", 1080))
-    height = cam.get("height", plan.get("export", {}).get("height", 1920))
+    pw, ph = formats.plan_size(plan)                 # the plan's export size, else its format's
+    width = cam.get("width") or pw
+    height = cam.get("height") or ph
     t0 = int(cam.get("from", 0))
     t1 = int(cam.get("to", plan.get("length", 100)))
     relative = fr.get("around", "player") == "player"

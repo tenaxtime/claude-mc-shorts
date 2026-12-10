@@ -16,6 +16,10 @@ Shared fields (all optional except "move" and "subject"):
 
 Moves: pull_up, over_reveal, dronie, fly_through, warp, orbit, spiral, fly_by, top_down, dolly_zoom, swoop, slide,
 push_in. See MOVES below for what each one does.
+
+Every move works in either video format (tools/formats.py): fov is vertical, so a subject is the same height in a 9:16
+Short and a 16:9 wide video at the same distance; the wide frame is just about 3x as wide. On a move
+camera "width" and "height" are move settings in blocks, not an export size: move cameras export at the plan's size.
 """
 import math
 

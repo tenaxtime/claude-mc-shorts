@@ -1,7 +1,9 @@
 """Tests for engine/tools/scene.py (cross-platform Linux, macOS, Windows, and headless support)."""
 from __future__ import annotations
 
+import argparse
 import io
+import json
 import os
 import sys
 import tempfile
@@ -270,6 +272,140 @@ class TestPlanValidation(unittest.TestCase):
             )
             plans_ok = scene.load_plans([str(p)], write_expanded=False)
             scene.validate_plans(plans_ok)
+
+
+class TestPlanFormats(unittest.TestCase):
+    """The "format" key / --format: the export size always ends up in the plan the game reads."""
+
+    def setUp(self) -> None:
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.dir = Path(self.td.name)
+        engine = self.dir / "engine"
+        patches = [mock.patch.object(scene, "ENGINE", engine), mock.patch.object(scene, "INBOX", engine / "inbox"),
+                   mock.patch.object(scene, "GAME_OUT", engine / "out")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def plan(self, name: str, **extra) -> Path:
+        d = {"name": name, "length": 40, "cameras": [{"name": "c1", "pos": [3, 2, 0], "look": [0, 1, 0]}], **extra}
+        p = self.dir / f"{name}.json"
+        p.write_text(json.dumps(d), encoding="utf-8")
+        return p
+
+    def test_load_plans_materializes_size_for_short_and_wide(self) -> None:
+        cases = [
+            ({}, None, "short", (1080, 1920)),
+            ({"format": "wide"}, None, "wide", (1920, 1080)),
+            ({"format": "16:9"}, None, "wide", (1920, 1080)),
+            ({}, "wide", "wide", (1920, 1080)),                                     # --format wide as the default
+            ({"format": "short"}, "wide", "short", (1080, 1920)),                   # the plan's own format wins
+            ({"export": {"width": 1280, "height": 720, "fps": 60}}, "short", "wide", (1280, 720)),   # explicit size wins
+            ({"format": "wide", "export": {"width": 1080, "height": 1920}}, None, "wide", (1080, 1920)),
+            ({"export": {"fps": 60}}, "wide", "wide", (1920, 1080)),
+        ]
+        for i, (extra, default, fmt, size) in enumerate(cases):
+            p = self.plan(f"p{i}", **extra)
+            [(path, name, d)] = scene.load_plans([str(p)], write_expanded=False, default_format=default)
+            self.assertEqual(d["format"], fmt, extra)
+            self.assertEqual((d["export"]["width"], d["export"]["height"]), size, extra)
+            if "fps" in extra.get("export", {}):
+                self.assertEqual(d["export"]["fps"], 60)
+        with self.assertRaises(SystemExit):
+            scene.load_plans([str(self.plan("bad", format="square"))], write_expanded=False)
+        with self.assertRaises(SystemExit):
+            scene.load_plans([str(self.plan("ok"))], write_expanded=False, default_format="square")
+
+    def test_inbox_copy_has_the_size_even_without_visuals(self) -> None:
+        skin = self.dir / "skins" / "me.png"
+        skin.parent.mkdir()
+        skin.write_bytes(b"png")
+        p = self.plan("plain_wide", format="wide", looks={"skin": "skins/me.png"})
+        [(path, name, d)] = scene.load_plans([str(p)], write_expanded=True)
+        self.assertNotEqual(path, p.resolve())                  # the copy, not the original file
+        self.assertEqual(path.parent, scene.ENGINE / "expanded")
+        sent = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((sent["export"]["width"], sent["export"]["height"]), (1920, 1080))
+        self.assertEqual(Path(sent["looks"]["skin"]), skin.resolve())   # relative paths still point at the files
+        with redirect_stdout(io.StringIO()):
+            scene.validate_plans([(path, name, d)])
+        with (
+            mock.patch.object(scene, "RUN", self.dir / "run"),
+            mock.patch.object(scene, "LOOKS", self.dir / "run" / "resourcepacks" / "looks"),
+        ):
+            username, fp = scene.build_looks([(path, name, d)])     # the skin is found from the copy too
+        self.assertEqual(username, "Actor")
+        self.assertTrue(fp)
+
+        # the file dropped into the inbox is that copy
+        with (
+            mock.patch("scene.time.sleep"),
+            mock.patch("scene.game_running", return_value=False),
+        ):
+            scene.INBOX.mkdir(parents=True)
+            ok, err = scene.run_step(path, name, "record", 60)
+        self.assertFalse(ok)
+        dropped = json.loads((scene.INBOX / f"{name}.record.json").read_text(encoding="utf-8"))
+        self.assertEqual((dropped["export"]["width"], dropped["export"]["height"]), (1920, 1080))
+
+        # a short plan that already says everything is sent as it is
+        p2 = self.plan("full_short", format="short", export={"width": 1080, "height": 1920})
+        [(path2, _, _)] = scene.load_plans([str(p2)], write_expanded=True)
+        self.assertEqual(path2, p2.resolve())
+
+    def test_preview_uses_the_plans_real_size(self) -> None:
+        p = self.plan("prev", format="wide",
+                      cameras=[{"name": "c1", "pos": [3, 2, 0], "look": [0, 1, 0]},
+                               {"name": "fp", "pov": True, "width": 1920, "height": 1080, "fps": 60}])
+        [(path, name, d)] = scene.load_plans([str(p)], write_expanded=False)
+        prev = json.loads(scene.preview_plan(path, d).read_text(encoding="utf-8"))
+        self.assertEqual((prev["export"]["width"], prev["export"]["height"]), (480, 270))
+        self.assertEqual(prev["export"]["fps"], scene.PREVIEW_FPS)
+        fp = next(c for c in prev["cameras"] if c["name"] == "fp")
+        self.assertEqual((fp["width"], fp["height"], fp["fps"]), (480, 270, scene.PREVIEW_FPS))
+        short = scene.preview_plan(path, {"name": "s", "length": 10, "cameras": []})
+        self.assertEqual(json.loads(short.read_text())["export"]["height"], 480)
+
+    def test_validate_warns_on_mixed_aspects_and_fails_on_bad_sizes(self) -> None:
+        p = self.plan("mixed", format="wide",
+                      cameras=[{"name": "c1", "pos": [3, 2, 0], "look": [0, 1, 0]},
+                               {"name": "tall", "pos": [3, 2, 0], "look": [0, 1, 0], "width": 1080, "height": 1920}])
+        plans = scene.load_plans([str(p)], write_expanded=False)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            warns = scene.validate_plans(plans)
+        self.assertTrue(any("mix aspects" in w and "'tall' is 1080x1920 (9:16)" in w for w in warns), warns)
+        self.assertIn("WARN", buf.getvalue())
+
+        for bad in ({"export": {"width": 0, "height": 1080}}, {"export": {"width": -1920, "height": 1080}}):
+            plans = scene.load_plans([str(self.plan("bad", **bad))], write_expanded=False)
+            with self.assertRaises(SystemExit) as ctx:
+                scene.validate_plans(plans)
+            self.assertIn("positive", str(ctx.exception))
+        plans = scene.load_plans([str(self.plan("badcam", cameras=[{"name": "c", "pov": True, "width": 0}]))],
+                                 write_expanded=False)
+        with self.assertRaises(SystemExit):
+            scene.validate_plans(plans)
+
+        plans = scene.load_plans([str(self.plan("conflict", format="wide", export={"width": 1080, "height": 1920}))],
+                                 write_expanded=False)
+        with redirect_stdout(io.StringIO()):
+            warns = scene.validate_plans(plans)
+        self.assertTrue(any("explicit export size wins" in w for w in warns), warns)
+
+    def test_check_prints_format_size_and_pov_hud(self) -> None:
+        p = self.plan("chk", cameras=[{"name": "fp", "pov": True}])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = scene.check(argparse.Namespace(plans=[str(p)], format="wide"))
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("OK chk: wide 1920x1080 (16:9)", out)
+        self.assertIn("pov 'fp': 1920x1080, HUD at guiScale 4 (asked 5", out)
+        self.assertEqual(scene._format_arg("Long"), "wide")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            scene._format_arg("square")
 
 
 if __name__ == "__main__":

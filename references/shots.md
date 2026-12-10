@@ -1,5 +1,8 @@
 # Step 5: Shot plan
 
+These rules are measured on vertical Shorts (the `short` format). For a 16:9 long-form video (`wide`), read
+`references/wide.md` too: it says which numbers change (pace, cut rate, framing, captions).
+
 ## The rules that matter most
 1. **The picture shows what the words say, at that moment.** Read each sentence against its shot. If the shot needs
    words the line doesn't have, drop the shot or change the line. Never show the opposite of the line to make a

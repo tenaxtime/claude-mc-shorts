@@ -11,8 +11,12 @@
 - Voice on frame 0: trim any leading silence at the start of the file before editing (`tts.py` trims automatically unless disabled).
 
 ## edit.json
+Start from `python3 mcs.py template edit --write` (one shot per script line, the project's format, the right paths),
+then pick each shot's camera and start event. `"format": "wide"` makes a 1920x1080 video (see `references/wide.md`);
+the default is `"short"` (1080x1920).
 ```json
 {
+  "format": "short",
   "voice": "voice.wav", "script": "script.txt", "words": "words.json", "out": "short.mp4",
   "scenes": "../engine/out",
   "shots": [
@@ -25,7 +29,11 @@
   "sounds": [{"at": "level ten", "sound": "levelup", "vol": 0.6}]
 }
 ```
-Run `python3 engine/tools/edit.py edit.json [--mc-dir <path>]` (use `python` on Windows; `--mc-dir` or `MC_DIR` is optional if you want assets from an existing Minecraft launcher folder). It writes the Short and `<out>_cuts.png` (a frame just after every cut).
+Run `python3 mcs.py edit <project> --check`, fix what it reports, then `python3 mcs.py edit <project>` (the same as
+`python3 engine/tools/edit.py edit.json [--mc-dir <path>]` (use `python` on Windows; `--mc-dir` or `MC_DIR` is optional if you want assets from an existing Minecraft launcher folder). ). It writes the video, `<out>_cuts.png` (a frame just after every cut) and `<out>_qa.json`, and prints `QA` lines
+at the end (black frames, a too-fast camera, long pauses in the voice, shots that are too short or too long, loudness).
+Sources that don't match the format are centre-cropped (never stretched) with a warning; a camera that runs out
+before its shot ends is held on its last frame with a warning: re-export it longer.
 All fields are explained at the top of `engine/tools/edit.py`.
 
 ## Rules

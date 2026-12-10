@@ -37,6 +37,11 @@ So: **the topic is a want. The clever mechanic is the twist inside the video, ne
 - **Myth bust**: "You think X. It actually does Y." Needs a hard number and proof on screen.
 - **Experiment**: "What happens if <extreme>?" with a measurable result.
 
+## Long-form (wide 16:9) topics
+A long video needs a bigger want that holds 3-15 minutes: a full guide ("every way to get netherite, ranked"), a
+challenge or a series of escalating tests. Build it from 5-10 Short-sized ideas, each a section with its own hook.
+See `references/wide.md`.
+
 ## Pitch format (what to show the user)
 For each of 5 pitches, one block:
 ```

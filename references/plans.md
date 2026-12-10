@@ -1,5 +1,8 @@
 # Steps 6-7: Scene plans and recording
 
+Start every plan from the template, then change it: `python3 mcs.py template plan line01 --write` (it is sized from
+the voice's `lines.json` and already has the project's format). Check them all with `python3 mcs.py check`.
+
 One plan = one scene: a fresh world (flat, or real terrain), a set, a player who acts, mobs, props and effects,
 recorded with Flashback; each camera is exported as an MP4 into `engine/out/<name>/` with `log.json` (where everyone
 was, tick by tick, and every named moment). Full field list: `engine/README.md`. Test plans in `engine/plans/` show every feature.
@@ -84,11 +87,16 @@ was, tick by tick, and every named moment). Full field list: `engine/README.md`.
 
 ## Recording
 ```bash
-python3 engine/tools/scene.py check plans/*.json
-python3 engine/tools/scene.py run plans/*.json --preview --keep-open [--headless]
-python3 engine/tools/scene.py run plans/*.json --export [--headless]
+python3 mcs.py check   <project>     # validate every plan (milliseconds, no Minecraft)
+python3 mcs.py preview <project>     # record if needed + quarter-size preview sheets; the game stays open
+python3 mcs.py film    <project>     # the real export (records again only the plans that changed)
 ```
-(Use `python` on Windows. No bought Minecraft account or external launcher is required—Fabric Loom auto-downloads an offline Minecraft sandbox on first run.)
+(Use `python` on Windows. No bought Minecraft account or external launcher is required—Fabric Loom auto-downloads an
+offline Minecraft sandbox on first run.) These call `engine/tools/scene.py run <plans> --preview|--export
+--format <short|wide> --out <project>/scenes`, so recordings live in the project's `scenes/` folder and no shell
+wildcard is needed (PowerShell doesn't expand `plans/*.json`). Add `--headless` on Linux without a display.
+- **Format:** every plan films in its `"format"` (`"short"` 1080x1920 or `"wide"` 1920x1080); an explicit
+  `"export": {"width", "height"}` wins. Keep all plans of one video in the same format.
 - `check` validates plan JSON, `visuals`, `watch`/`frame` subjects, camera definitions, and `looks` files in milliseconds before starting Minecraft.
 - Batch all plans together and pass `--keep-open` during `--preview` (and `--record` fact checks) so Gradle/Minecraft starts once instead of restarting per plan. Omit `--keep-open` on the final `--export` (or call `scene.py stop`) to close the game cleanly.
 - Runs every plan: record, timing check (retakes if the machine was too busy), camera export, frames. A few minutes per scene.
@@ -99,7 +107,11 @@ python3 engine/tools/scene.py run plans/*.json --export [--headless]
 - `--record` records only (for fact tests), `--export` re-exports the cameras from the saved replay (after changing
   cameras or `out/<name>/cameras.json`), `--keep-open` keeps the game for the next run, `stop` closes it.
 - It stops by itself with a reason if anything goes wrong; read the end of `engine/run/scene-engine/game.log` for more.
-- **Check the frames** (`out/<name>/frames/` and each MP4) before editing. Re-run only what's wrong.
+- **Automatic QA** after every export (`QA ...` lines, saved to `<scene>/qa.json`): teleports, mobs or the player
+  jittering in place ("bugging"), impossible speeds, very fast turns, falling through the floor, black or flat frames,
+  flicker, a camera moving too fast, wrong video size. The run continues either way. Fix every `QA FAIL` (change the
+  plan, then film that scene again: `python3 mcs.py film <project> <scene>`); watch the seconds of every `QA WARN`.
+- **Check the frames** (`<scene>/frames/` and each MP4) before editing. Re-run only what's wrong.
 
 ## More rules learned from real runs (mobs, triggers, first person)
 - **Check framing before any shader render** with `--preview` (contact sheets, no shaders). Placing cameras and props by working out angles cost a dozen

@@ -38,6 +38,8 @@ Fix what fails first. Say what you checked.
 - [ ] The ending shows the character or the punchline, and the last frame IS the punchline.
 
 ## Finished cut only
+- [ ] No `QA FAIL` left in any `scenes/<scene>/qa.json` or in `<out>_qa.json` (`python3 mcs.py qa <project>` prints
+      them all), and the seconds of every `QA WARN` were watched.
 - [ ] Every camera's `smooth:` line from the run said OK or WARN (no FAIL), and each WARN second was watched frame by frame.
 - [ ] `python3 engine/tools/check_smooth.py short.mp4` (`python` on Windows) passes: no frozen frames, no frame stepping backwards, no camera
       lurching fast-slow. It prints the seconds; give them as timestamps if anything is flagged.

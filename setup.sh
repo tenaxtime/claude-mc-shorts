@@ -1,4 +1,15 @@
 #!/usr/bin/env sh
+# mc-shorts installer wrapper (macOS / Linux). Passes every option to install.py.
+#
+#   ./setup.sh                                    interactive menu
+#   ./setup.sh --folder                           copy into ./mc-shorts of the folder you run it from
+#   ./setup.sh --dir ~/videos                     copy into ~/videos/mc-shorts
+#   ./setup.sh --global --targets claude,gemini   install into those AI agents
+#   ./setup.sh --global --all --cleanup           ...then delete this downloaded folder
+#   ./setup.sh --help                             every option
+#
+# It never changes the working directory (folder installs go into the folder you run it from),
+# and it `exec`s Python, so nothing here runs after install.py may have deleted this folder.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

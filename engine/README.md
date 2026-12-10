@@ -30,6 +30,9 @@ python3 tools/scene.py run plans/clip02.json  # record + export cameras + frames
 - `run PLAN.json ...` takes several plans. `--record` only records; `--export` only re-exports the cameras from
   `out/<name>/replay.zip` (put camera overrides in `out/<name>/cameras.json`); `--keep-open` leaves the game running
   for the next run; `--retakes N` (default 3); `--wait-lock MINUTES`.
+- `check PLAN.json ...` validates plans offline (no game) and prints each plan's format and size.
+- `--format short|wide` (on `run` and `check`) is the format of plans that set neither `"format"` nor an export size
+  (default `short`). See **Video formats** below.
 - `start`, `stop` and `status` control the game directly.
 - The game is this folder's own dev run (`./gradlew runClient`, `gradlew.bat` on Windows): it downloads Minecraft by itself the first time
   (about 1 GB with the build tools, a minute or two) and needs no launcher and no clicks. It is meant for people who
@@ -151,10 +154,24 @@ second, counted on the server from t = 0.
   "cameras": [                      // fixed cameras for the export step
     {"name": "side", "pos": [13, 1.4, -4], "look": [0, 0.9, -4], "fov": 60}
   ],
-  "export": {"width": 1080, "height": 1920, "fps": 30}   // default: vertical Short
+  "format": "short",                // "short" (1080x1920, the default) or "wide" (1920x1080, 16:9)
+  "export": {"fps": 30}             // width/height come from "format"; an explicit "width"/"height" wins
 }
 ```
 (The `//` comments are for this README only; real plan files are plain JSON.)
+
+### Video formats
+| `"format"` | export size | for |
+|---|---|---|
+| `"short"` (default) | 1080x1920, 9:16 | YouTube Shorts, TikTok, Reels |
+| `"wide"` | 1920x1080, 16:9 | normal long-form YouTube videos (`references/wide.md`) |
+
+`tools/formats.py` holds the formats. `scene.py` always writes the size into the plan the game receives
+(`run/scene-engine/expanded/<plan>.json`, also copied to `out/<name>/plan.json`): the game reads only
+`export.width`/`height` and would default to 1080x1920. An explicit export size always wins; `scene.py --format wide`
+is the default for plans with neither. `check` warns when one plan's cameras mix shapes (the edit centre-crops a
+camera whose shape differs from the video's) and fails on a non-positive size. `--preview` films at a quarter of the
+plan's real size (480x270 for wide).
 
 ### Timing: `t` or `after`
 Every event and action has either `"t": <tick>` or `"after": "<event name>"` plus optional `"delay"`. An `after`
@@ -241,7 +258,7 @@ the subject looking north, 90 = west, 180 = north, -90 = east), `fov`, `roll` `[
 
 Instead of `pos`/`look`/`keys`, a camera can have `"frame"`. Before the export, `tools/frame_cameras.py` (run by
 `scene.py`) reads where the subjects really were in `log.json` and works out a smooth moving camera that keeps them all
-in a 9:16 frame:
+in the video's frame (the plan's export size: 9:16 for a Short, 16:9 for wide, or the camera's own width/height):
 
 ```json
 {"name": "two_shot", "from": 0, "to": 80, "fov": 60,
@@ -258,6 +275,8 @@ in a 9:16 frame:
 
 - The real (unsmoothed) positions are kept in frame too, so a sudden knockback doesn't lose the subject.
 - Two subjects far apart always come out small in a tall frame: give each its own shot instead.
+- In a 16:9 frame the subjects' height decides the distance: `"full"` fills most of the frame height, `"wide"` puts a
+  subject at about half of it (the usual wide shot for long-form).
 - It doesn't check walls or trees between the camera and the subject. On a cluttered set, pick an angle with a clear view.
 - Tested on `plans/frame_test.json`: six frame shots (wide, close, side, close on the mob, orbit, crane), all subjects
   in frame for every checked frame, including the explosion knockback.
@@ -266,8 +285,10 @@ in a 9:16 frame:
 
 The export step renders each plan camera as a **fixed** shot from replay tick `lead - 10` to 10 ticks after the last
 logged tick. `pos` is where the camera's **eye** is (the engine allows for Flashback's camera sitting 1.62 below its
-eye). `fov` is the vertical field of view in degrees (default 70). For a vertical Short, keep the subject above the
-lower third or use `starter_edit.py --caption-y` to move the captions.
+eye). `fov` is the vertical field of view in degrees (default 70), so at the same distance a subject is as tall in a
+16:9 frame as in a 9:16 one and the wide frame is about 3x as wide. For a vertical Short, keep the subject
+above the lower third (the captions sit at y 1150); for wide, keep it at 40-60 % of the frame height on a third, with
+room beside it for graphics (captions sit low, y 860).
 
 **Framing lessons from the creeper Short:**
 - Never put the player between the camera and the subject.
@@ -300,8 +321,13 @@ the cat in `clip09` is tamed with `data modify ... Owner set from entity @p UUID
   that span.
 - **First person with the real HUD:** `"pov": true`. The replay viewer spectates the recorded player, and the game's own
   HUD is drawn: hearts, XP bar + level, hotbar with durability bars. Recording turns on Flashback's "record hotbar".
-  - Minecraft caps the HUD scale at width / 320, so for a big HUD export at `"width": 1620, "height": 2880,
-    "guiScale": 5` and crop the bottom-centre 1080x1920 in the edit.
+  - Minecraft caps the HUD scale so that at least 320x240 GUI pixels fit (width / 320 and height / 240;
+    `formats.gui_scale()`; `scene.py check` prints the scale each pov camera really gets). Recommended pov cameras:
+
+    | format | pov camera | HUD | in the edit |
+    |---|---|---|---|
+    | short | `"width": 1620, "height": 2880, "guiScale": 5` | scale 5 | the shot is cropped to the bottom-centre 1080x1920; `band` doubles hearts, XP and hotbar into a strip at y 1310 |
+    | wide | the plan's 1920x1080, `"guiScale": 4` (the default 5 comes out as 4; 3 = the usual player look) | scale 4 | used full-frame, no crop; `band` lays the whole HUD over another shot, bottom-centre, at the game's own size |
   - There's no first-person hand: Minecraft only draws the viewer's hand.
   - Change the XP once inside the recording (e.g. `xp set` at t=0) or Flashback may not record the bar.
 - **Per-camera `"fps"`** (e.g. 60 for real half-speed slow motion in the edit).
@@ -446,7 +472,7 @@ A plan can list ready-made visualisations; `scene.py` expands each into props, s
 | `dice_pile` | Hundreds of dice raining onto a heap that grows, each tumbling as it falls: `n`, `radius`, `size`, `height`, `ticks`. |
 | `head_swap` | The character's head flicks through mob heads, slowing like a slot machine, and lands on `final` with a ding and a puff (`target`: `player` or a person id; `heads`, `n`, `every`). Pair it with a camera pushing in. |
 | `number_trail` | A chain of digits (`text`, e.g. `"1000000"`) shooting up into the sky along a curl, one after another: odds too big to say. `height`, `radius`, `turns`, `per_tick`; `visuals.trail_point()` gives its path so a camera can chase the tip. |
-| `tooltip` | An item's hover tooltip in the air, like the game's: `title`, `lines` (`[["Unbreaking III", "gray"]]`), `durability` `[now, max]` with a bar that can drain (`drain`: `{"t", "to", "ticks"}`). `size` 0.2 (default) = about 2.6 blocks wide, filling a vertical frame from ~4 blocks away. |
+| `tooltip` | An item's hover tooltip in the air, like the game's: `title`, `lines` (`[["Unbreaking III", "gray"]]`), `durability` `[now, max]` with a bar that can drain (`drain`: `{"t", "to", "ticks"}`). `size` 0.2 (default) = about 2.6 blocks wide, filling a vertical frame from ~4 blocks away (about a third of a 16:9 frame). |
 | `block_grid` | A big square of different blocks popping in from the middle out and turning slowly as one piece ("over 900 possible blocks"): `side`, `gap`, `spin`, `blocks`. |
 | `dims_box` | A glowing wireframe box with its sizes ("5 WIDE", "4 TALL"), drawn edge by edge. |
 | `floor_grid` | A crafting grid painted on the floor; items pop into its cells one by one. |

@@ -6,6 +6,9 @@ trim leading silence, and emit frame-accurate word timings (words.json) for edit
   python3 engine/tools/tts.py voices --provider edge
   python3 engine/tools/tts.py test --provider edge
   python3 engine/tools/tts.py setup --provider edge
+  python3 engine/tools/tts.py speak script.txt --provider qwen3 --out voice.wav --words words.json
+
+When a provider gives no word timings, `speak --words` aligns them with Whisper (if installed).
 """
 from __future__ import annotations
 
@@ -30,6 +33,9 @@ from tts_providers.base import sanitize_words  # noqa: E402
 
 DEFAULT_PROVIDER = "edge"
 TEST_TEXT = "Welcome to the scene engine. Testing voice narration."
+QWEN3_BACKENDS = ("dashscope", "local", "openai")
+PYCMD = "python" if os.name == "nt" else "python3"
+WHISPER_SETUP_CMD = f"{PYCMD} engine/tools/scene.py setup --whisper"
 
 
 def user_config_path(
@@ -54,6 +60,8 @@ def save_user_config(
     api_key: str | None = None,
     set_default: bool = False,
     user_cfg_path: Path | str | None = None,
+    backend: str | None = None,
+    base_url: str | None = None,
     env: Mapping[str, str] | None = None,
     windows: bool | None = None,
 ) -> Path:
@@ -75,6 +83,10 @@ def save_user_config(
         block["model_id" if prov == "elevenlabs" else "model"] = model
     if api_key:
         block["api_key"] = api_key
+    if backend:
+        block["backend"] = backend
+    if base_url:
+        block["base_url"] = base_url
 
     if block:
         providers_map[prov] = block
@@ -108,6 +120,17 @@ def _apply_provider_block(target: dict[str, Any], block: dict[str, Any], provide
     """Merge a provider-scoped config block into flat resolved config."""
     for key, val in block.items():
         if val is None:
+            continue
+        if provider == "qwen3":
+            # Namespaced so a DashScope key or server URL never reaches another provider's settings.
+            if key == "api_key":
+                target["qwen3_api_key"] = val
+            elif key == "base_url":
+                target["qwen3_base_url"] = val
+            elif key == "lang":
+                target["language"] = val
+            else:
+                target[key] = val
             continue
         if key == "api_key":
             if provider == "elevenlabs":
@@ -150,6 +173,9 @@ def resolve_config(
 
     CLI flags > project tts.json (--config or ./tts.json) > user config
     (~/.config/mc-shorts/tts.json or %APPDATA%\\mc-shorts\\tts.json) > env vars > default "edge".
+
+    qwen3: providers.qwen3.{backend, voice, model, language, base_url, api_key}; env DASHSCOPE_API_KEY,
+    DASHSCOPE_BASE_URL (dashscope backend) and QWEN3_TTS_BASE_URL (openai backend); --lang sets its language.
     """
     env_map = os.environ if env is None else env
     cli = {k: v for k, v in (cli_overrides or {}).items() if v is not None}
@@ -205,6 +231,12 @@ def resolve_config(
         cfg["openai_api_key"] = env_map["OPENAI_API_KEY"].strip()
     if env_map.get("OPENAI_TTS_BASE_URL"):
         cfg["openai_base_url"] = env_map["OPENAI_TTS_BASE_URL"].strip()
+    if env_map.get("DASHSCOPE_API_KEY"):
+        cfg["dashscope_api_key"] = env_map["DASHSCOPE_API_KEY"].strip()
+    if env_map.get("DASHSCOPE_BASE_URL"):
+        cfg["dashscope_base_url"] = env_map["DASHSCOPE_BASE_URL"].strip()
+    if env_map.get("QWEN3_TTS_BASE_URL"):
+        cfg["qwen3_openai_base_url"] = env_map["QWEN3_TTS_BASE_URL"].strip()
 
     # User config > env vars
     _apply_config_layer(cfg, user_cfg, provider)
@@ -216,6 +248,8 @@ def resolve_config(
     for key, val in cli.items():
         if val is not None:
             cfg[key] = val
+    if provider == "qwen3" and cli.get("lang"):
+        cfg["language"] = cli["lang"]
 
     cfg["provider"] = str(cfg.get("provider") or DEFAULT_PROVIDER).strip().lower()
     cfg["speed"] = float(cfg.get("speed") if cfg.get("speed") is not None else 1.0)
@@ -321,14 +355,49 @@ def postprocess_audio(
     return out_wav, raw_dur, final_dur, trimmed_s
 
 
+def align_words_with_whisper(
+    voice_wav: Path,
+    script_text: str | None = None,
+) -> tuple[list[dict[str, Any]] | None, str]:
+    """Word timings for *voice_wav* from edit.py's Whisper (whisper.cpp, faster-whisper or pywhispercpp),
+    respelled from *script_text* when given. Returns (words or None, note explaining a None)."""
+    try:
+        import edit  # lazy: only needed when a provider gives no word timings
+    except (Exception, SystemExit) as exc:
+        return None, f"could not load edit.py for Whisper alignment ({exc})"
+    with tempfile.TemporaryDirectory(prefix="mc-shorts-tts-whisper-") as tmpdir:
+        try:
+            raw = edit.whisper_words(Path(voice_wav), tmpdir)
+        except SystemExit:
+            return None, f"no Whisper installed to align them; run: {WHISPER_SETUP_CMD}"
+        except Exception as exc:
+            return None, f"Whisper alignment failed ({exc}); edit.py will retry it"
+    raw = list(raw or [])
+    if raw and script_text and script_text.strip():
+        try:
+            raw = edit.fix_spelling(raw, script_text)
+        except Exception:
+            pass
+    words = sanitize_words(raw)
+    if not words:
+        return None, "Whisper heard no words in the audio"
+    return words, ""
+
+
 def synthesize_speech(
     text: str,
     out_wav: Path,
     words_out: Path | None = None,
     trim_silence: bool = True,
     cfg: dict[str, Any] | None = None,
+    align_words: bool = False,
+    script_text: str | None = None,
 ) -> dict[str, Any]:
-    """Run provider synthesis + broadcast 48 kHz stereo post-processing + timing shift."""
+    """Run provider synthesis + broadcast 48 kHz stereo post-processing + timing shift.
+
+    With *align_words* and *words_out*, a provider without word timings gets them from Whisper
+    (aligned on the final, trimmed audio; respelled from *script_text*, default *text*).
+    """
     config = dict(cfg or resolve_config())
     provider_name = config["provider"]
     provider = get_provider(provider_name)
@@ -352,8 +421,16 @@ def synthesize_speech(
         )
 
     words: list[dict[str, Any]] | None = None
+    words_source: str | None = None
+    words_note = ""
     if result.words:
-        words = adjust_word_timings(sanitize_words(result.words), trimmed_s)
+        words = adjust_word_timings(sanitize_words(result.words), trimmed_s) or None
+        words_source = "provider" if words else None
+    if words is None and align_words and words_out is not None:
+        if script_text is None and provider_name != "file":
+            script_text = text
+        words, words_note = align_words_with_whisper(final_wav, script_text)
+        words_source = "whisper" if words else None
     if words_out is not None:
         words_path = Path(words_out)
         if words:
@@ -367,6 +444,8 @@ def synthesize_speech(
         "out_wav": final_wav,
         "words_path": Path(words_out) if (words_out is not None and words) else None,
         "words": words,
+        "words_source": words_source,
+        "words_note": words_note,
         "raw_duration": raw_dur,
         "duration": final_dur,
         "trimmed_s": trimmed_s,
@@ -459,8 +538,10 @@ def _cmd_speak(args: argparse.Namespace) -> int:
         "command": args.command,
         "audio_file": args.input_file,
         "lang": args.lang,
+        "backend": args.backend,
     }
     cfg = resolve_config(cli_overrides=cli_overrides, config_path=args.config)
+    _require_qwen3_for_backend(cfg, args.backend)
     provider_name = cfg["provider"]
 
     is_script_file = False
@@ -490,14 +571,19 @@ def _cmd_speak(args: argparse.Namespace) -> int:
         words_out=Path(args.words) if args.words else None,
         trim_silence=not args.no_trim,
         cfg=cfg,
+        align_words=True,
+        script_text=text if provider_name != "file" else None,
     )
 
     msg = f"wrote {info['out_wav']} ({info['duration']:.2f}s, provider={info['provider']}, trimmed={info['trimmed_s']:.3f}s)"
     if info["words_path"] is not None:
         msg += f", words={info['words_path']} ({len(info['words'])} words)"
     elif args.words:
-        msg += f" [note: provider '{info['provider']}' did not emit word timings; edit.py will use Whisper]"
+        note = info.get("words_note") or f"edit.py will need Whisper: {WHISPER_SETUP_CMD}"
+        msg += f" [note: provider '{info['provider']}' did not emit word timings; {note}]"
     print(msg)
+    if info["words_path"] is not None:
+        print("words: aligned with Whisper" if info.get("words_source") == "whisper" else "words: from provider")
     if is_script_file and info["words"] and "\n" in text:
         for row in summarize_script_timings(text, info["words"]):
             preview = row["text"] if len(row["text"]) <= 72 else row["text"][:69] + "..."
@@ -506,9 +592,12 @@ def _cmd_speak(args: argparse.Namespace) -> int:
 
 
 def _cmd_voices(args: argparse.Namespace) -> int:
-    cfg = resolve_config(cli_overrides={"provider": args.provider}, config_path=args.config)
+    cfg = resolve_config(cli_overrides={"provider": args.provider, "backend": args.backend}, config_path=args.config)
+    _require_qwen3_for_backend(cfg, args.backend)
     provider = get_provider(cfg["provider"])
-    voices = provider.list_voices(lang=args.lang, **cfg)
+    opts = dict(cfg)
+    opts["lang"] = args.lang  # the filter comes from --lang only (avoids a duplicate "lang" from tts.json)
+    voices = provider.list_voices(**opts)
     if not voices:
         print(f"No built-in voice catalog for provider '{provider.name}'.")
         return 0
@@ -532,8 +621,11 @@ def _cmd_test(args: argparse.Namespace) -> int:
         "rate": args.rate,
         "pitch": args.pitch,
         "model": args.model,
+        "lang": args.lang,
+        "backend": args.backend,
     }
     cfg = resolve_config(cli_overrides=cli_overrides, config_path=args.config)
+    _require_qwen3_for_backend(cfg, args.backend)
     if args.out:
         info = synthesize_speech(text=TEST_TEXT, out_wav=Path(args.out), trim_silence=not args.no_trim, cfg=cfg)
         print(
@@ -557,29 +649,43 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         "provider": args.provider,
         "voice": args.voice,
         "model": args.model,
+        "backend": args.backend,
     }
     cfg = resolve_config(
         cli_overrides=cli_overrides,
         config_path=args.config,
     )
+    _require_qwen3_for_backend(cfg, args.backend)
+    base_url = (args.base_url or "").strip() or None
+    if base_url:
+        if cfg["provider"] == "qwen3":
+            cfg["qwen3_base_url"] = base_url
+        elif cfg["provider"] == "openai":
+            cfg["openai_base_url"] = base_url
+        else:
+            raise TTSError("--base-url only applies to --provider openai or --provider qwen3")
     if args.api_key:
         if cfg["provider"] == "elevenlabs":
             cfg["elevenlabs_api_key"] = args.api_key.strip()
         elif cfg["provider"] == "openai":
             cfg["openai_api_key"] = args.api_key.strip()
+        elif cfg["provider"] == "qwen3":
+            cfg["qwen3_api_key"] = args.api_key.strip()
         else:
             cfg["api_key"] = args.api_key.strip()
 
     provider = get_provider(cfg["provider"])
     provider.setup(**cfg)
 
-    if args.set_default or args.api_key:
+    if args.set_default or args.api_key or args.backend or base_url:
         saved_path = save_user_config(
             provider=cfg["provider"],
             voice=args.voice,
             model=args.model,
             api_key=args.api_key.strip() if args.api_key else None,
             set_default=bool(args.set_default),
+            backend=args.backend,
+            base_url=base_url,
         )
         print(f"saved TTS config: {saved_path}")
 
@@ -589,6 +695,11 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         return 0
     print(f"setup note: {summary}" + (f" ({hint})" if hint else ""))
     return 0
+
+
+def _require_qwen3_for_backend(cfg: Mapping[str, Any], backend: str | None) -> None:
+    if backend and cfg.get("provider") != "qwen3":
+        raise TTSError(f"--backend only applies to --provider qwen3 (provider is '{cfg.get('provider')}')")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -607,9 +718,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--speed", type=float, help="speaking speed multiplier (e.g. 1.0, 1.15)")
     sp.add_argument("--rate", help="explicit Edge TTS rate string (e.g. +15%%)")
     sp.add_argument("--pitch", help="explicit Edge TTS pitch string (e.g. +0Hz)")
-    sp.add_argument("--model", help="provider model ID (elevenlabs/openai)")
+    sp.add_argument("--model", help="provider model ID (elevenlabs/openai/qwen3)")
     sp.add_argument("--command", help="command template for custom provider")
-    sp.add_argument("--lang", help="language code (e.g. en-us for kokoro)")
+    sp.add_argument("--lang", help="language (kokoro: en-us; qwen3: English or en)")
+    sp.add_argument("--backend", choices=QWEN3_BACKENDS, help="qwen3 backend: dashscope (API, default), local, openai (server)")
     sp.add_argument("--config", help="path to tts.json config file")
     sp.add_argument("--text", action="store_true", help="treat <input> as literal text instead of a file path")
     sp.add_argument("--no-trim", action="store_true", help="keep leading silence instead of trimming at -45dB")
@@ -617,6 +729,7 @@ def build_parser() -> argparse.ArgumentParser:
     vp = sub.add_parser("voices", help="list available voices for a provider")
     vp.add_argument("--provider", choices=PROVIDER_NAMES, help="TTS provider")
     vp.add_argument("--lang", help="filter voices by language/locale prefix")
+    vp.add_argument("--backend", choices=QWEN3_BACKENDS, help="qwen3 backend whose voices to list")
     vp.add_argument("--config", help="path to tts.json config file")
 
     tp = sub.add_parser("test", help="run a quick synthesis + post-processing smoke test")
@@ -627,6 +740,8 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--rate", help="explicit Edge TTS rate string")
     tp.add_argument("--pitch", help="explicit Edge TTS pitch string")
     tp.add_argument("--model", help="provider model ID")
+    tp.add_argument("--lang", help="language (kokoro: en-us; qwen3: English or en)")
+    tp.add_argument("--backend", choices=QWEN3_BACKENDS, help="qwen3 backend: dashscope (API, default), local, openai (server)")
     tp.add_argument("--config", help="path to tts.json config file")
     tp.add_argument("--no-trim", action="store_true", help="skip leading silence trim")
 
@@ -634,7 +749,9 @@ def build_parser() -> argparse.ArgumentParser:
     stp.add_argument("--provider", choices=PROVIDER_NAMES, help="TTS provider to set up (default: edge)")
     stp.add_argument("--voice", help="optional voice name or ID to pre-download or save as default")
     stp.add_argument("--model", help="optional model ID to save in user tts.json (e.g. eleven_multilingual_v2)")
-    stp.add_argument("--api-key", help="optional API key to verify and save in user tts.json (elevenlabs/openai)")
+    stp.add_argument("--api-key", help="optional API key to verify and save in user tts.json (elevenlabs/openai/qwen3)")
+    stp.add_argument("--backend", choices=QWEN3_BACKENDS, help="qwen3 backend to set up and save: dashscope (default), local (installs qwen-tts + PyTorch), openai")
+    stp.add_argument("--base-url", help="server URL to save (qwen3 openai backend, a DashScope region endpoint, or openai)")
     stp.add_argument("--set-default", action="store_true", help="set this provider as the default in ~/.config/mc-shorts/tts.json")
     stp.add_argument("--config", help="path to tts.json config file")
 

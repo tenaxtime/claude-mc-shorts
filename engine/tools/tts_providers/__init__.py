@@ -9,6 +9,7 @@ from .file import FileTTSProvider
 from .kokoro import KokoroTTSProvider
 from .openai import OpenAITTSProvider
 from .piper import PiperTTSProvider
+from .qwen3 import Qwen3TTSProvider
 
 PROVIDERS: dict[str, type[TTSProvider]] = {
     "edge": EdgeTTSProvider,
@@ -16,6 +17,7 @@ PROVIDERS: dict[str, type[TTSProvider]] = {
     "piper": PiperTTSProvider,
     "elevenlabs": ElevenLabsTTSProvider,
     "openai": OpenAITTSProvider,
+    "qwen3": Qwen3TTSProvider,
     "custom": CustomTTSProvider,
     "file": FileTTSProvider,
 }
