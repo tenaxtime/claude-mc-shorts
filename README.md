@@ -88,7 +88,7 @@ Copies the skill into the first agent's skill directory and links every other ch
 | `--cleanup` / `--keep-source` | Delete / keep the downloaded folder after a successful install |
 | `--mode symlink` | Developer mode: link agents to this folder instead of copying (never deletes it) |
 | `--tts <provider>` | Voice provider to set up (`edge`, `kokoro`, `piper`, `elevenlabs`, `openai`, `qwen3`, ...) |
-| `--skip-setup`, `--no-shaders`, `--no-whisper` | Skip all or part of the engine setup |
+| `--skip-setup`, `--no-shaders`, `--no-whisper` | Skip all or part of the engine setup (shaders are on by default) |
 | `--dry-run` | Show what would be installed, linked or deleted |
 | `--uninstall` | Remove mc-shorts from the chosen folder or agents |
 | `-y` | Accept the defaults without asking |
@@ -145,6 +145,7 @@ python3 mc-shorts/engine/tools/qa.py <scene folder | video.mp4 | edit.json> [--j
 
 - **No bought Minecraft account or external launcher is required.** On the first scene run, Fabric Loom automatically downloads an offline Minecraft Java Edition sandbox (~1 GB) into `engine/`.
 - If you already have Minecraft installed (vanilla, PrismLauncher, MultiMC, Flatpak, or TLauncher) and want to pull assets or worlds from it, `edit.py` automatically checks standard & third-party launcher paths, or you can pass `--mc-dir /path/to/.minecraft` (or set `MC_DIR`).
+- **Every video uses shaders by default:** setup downloads Iris, Sodium and the Complementary Reimagined shader pack from Modrinth, and every export renders with them (quick previews and the recording pass don't, to stay fast). Pass `--no-shaders` to the installer to skip them, or put `"export": {"shaders": false}` in a plan for plain vanilla. Machines without a GPU (headless Linux with software OpenGL) export without shaders automatically.
 - While filming, a Minecraft window opens (or runs inside `xvfb-run` with `--headless`) and acts by itself. Leave it alone until it finishes.
 
 ---

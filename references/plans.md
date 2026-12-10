@@ -66,7 +66,8 @@ was, tick by tick, and every named moment). Full field list: `engine/README.md`.
 - **looks / people**: the user's skin, extra characters with their own skins, your own textures for any block or item.
 - **watch**: entity types logged every tick, so frame cameras can follow them and the edit can find their moments.
 - **cameras**: `frame` cameras (preferred), moving `keys` cameras, fixed `pos`/`look`, or `pov` (first person with the
-  real HUD: hearts, XP, hotbar). `"fps": 60` for slow motion. `"export": {"shaders": true}` for a shader look.
+  real HUD: hearts, XP, hotbar). `"fps": 60` for slow motion. Every export uses shaders (Complementary Reimagined) by default; `"export": {"shaders": false}`
+  for plain vanilla.
 
 ## Rules learned from real runs
 - **Trigger on events, not guessed times** (`after`), so the picture happens on cue. Every named moment is in the log.

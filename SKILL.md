@@ -96,7 +96,7 @@ Rules for the loop:
 | What to do next (always) | `python3 mcs.py next <project>` |
 | New project (`--format wide` for 16:9) | `python3 mcs.py new <name> [--format short\|wide]` |
 | Starting plan / edit.json | `python3 mcs.py template plan <scene> --write` / `python3 mcs.py template edit --write` |
-| Check / set up the machine | `python3 mcs.py doctor` / `python3 mcs.py setup [--shaders] [--whisper] [--tts <provider>]` |
+| Check / set up the machine | `python3 mcs.py doctor` / `python3 mcs.py setup [--no-shaders] [--whisper] [--tts <provider>]` |
 | Script check / voice / plan check | `python3 mcs.py script` / `voice [--voice ID --speed 1.1]` / `check` |
 | Preview / film / edit / QA | `python3 mcs.py preview` / `film [scene ...]` / `edit [--check]` / `qa` |
 | Close the game | `python3 mcs.py stop` |
@@ -119,7 +119,9 @@ OpenAI-compatible server), `qwen3` (Qwen3-TTS: Alibaba Cloud key or a local/Open
   film downloads an offline Minecraft sandbox (~1 GB). `--mc-dir <path>` (or `MC_DIR`) lets the editor take the font
   and sounds from an existing Minecraft install.
 - Headless Linux: add `--headless` to `preview`/`film` (or set `SCENE_HEADLESS=1`); it uses `xvfb-run` and software
-  OpenGL. Avoid shaders there.
+  OpenGL, so exports there skip shaders unless a plan forces them (far too slow without a GPU).
+- Shaders (Complementary Reimagined) are on by default for every export; `--preview` and recording never use them.
+  Only set `"export": {"shaders": false}` for a deliberately plain vanilla look.
 
 ## Fast-path schemas (look up anything else in `engine/README.md`)
 
@@ -131,8 +133,8 @@ OpenAI-compatible server), `qwen3` (Qwen3-TTS: Alibaba Cloud key or a local/Open
   (`assembly`, `hinge`, `bridge`, `puppet`), `actions` (`walk`, `sprint`, `look`, `jump`, `attack`, `use`, `mine`,
   `path`, `sequence`, relative `by`, `"target": "<mob id>"`), `setup`, `watch`, `events`, `props`, `visuals`,
   `cameras` (`frame` + optional `"preset": "hero_hook|two_shot|over_shoulder|orbit_reveal|top_down"`, `move` +
-  `"subject"`, `keys`, `pos` + `look`, or `pov`), `export` (`{"width", "height", "fps": 30, "shaders": false,
-  "timeOfDay": 1000}`; the size comes from `format` when left out).
+  `"subject"`, `keys`, `pos` + `look`, or `pov`), `export` (`{"width", "height", "fps": 30, "shaders": true,
+  "timeOfDay": 1000}`; the size comes from `format` and shaders default on when left out).
 - **Edit** (`edit.json`): `format`, `voice`, `script`, `words`, `out`, `scenes` (`"scenes"` in a project), `shots`
   (`[{"at": 0 | "phrase[#N]", "src": "scene/camera", "start": 0 | "event[+-sec]" | "column@event", "band", "whip",
   "burst", "speed", "shake", "punch", "split"}]`), `captions` (`{"style": "minecraft", "keywords": {"word": "g"}}`),

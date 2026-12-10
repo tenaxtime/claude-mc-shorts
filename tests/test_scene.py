@@ -408,5 +408,75 @@ class TestPlanFormats(unittest.TestCase):
             scene._format_arg("square")
 
 
+class TestDefaultLook(unittest.TestCase):
+    """Shaders on by default (when installed and there's a GPU) and the video settings written before each start."""
+
+    def _run_dir(self, td, shaders=True):
+        run = Path(td) / "run"
+        if shaders:
+            (run / "optional-mods").mkdir(parents=True)
+            (run / "optional-mods" / "iris-fabric-1.jar").write_bytes(b"")
+            (run / "optional-mods" / "sodium-fabric-1.jar").write_bytes(b"")
+            (run / "shaderpacks").mkdir(parents=True)
+            (run / "shaderpacks" / "ComplementaryReimagined_r5.zip").write_bytes(b"")
+        return run
+
+    def test_default_shaders_on_with_gpu_off_without(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            run = self._run_dir(td)
+            with mock.patch.object(scene, "RUN", run), mock.patch.object(scene, "LINUX", False), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LIBGL_ALWAYS_SOFTWARE", None)
+                self.assertEqual(scene.default_shaders(), (True, ""))
+                with mock.patch.dict(os.environ, {"LIBGL_ALWAYS_SOFTWARE": "1"}):
+                    on, why = scene.default_shaders()
+                    self.assertFalse(on)
+                    self.assertIn("GPU", why)
+            with mock.patch.object(scene, "RUN", run), mock.patch.object(scene, "LINUX", True), \
+                    mock.patch.object(scene, "_linux_dri_devices", return_value=[Path("/dev/dri/renderD128")]), \
+                    mock.patch.dict(os.environ, {"DISPLAY": ":0"}):
+                os.environ.pop("LIBGL_ALWAYS_SOFTWARE", None)
+                self.assertTrue(scene.default_shaders()[0])
+                self.assertFalse(scene.default_shaders(headless=True)[0])   # xvfb = software OpenGL
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(scene, "RUN", self._run_dir(td, shaders=False)):
+                on, why = scene.default_shaders()
+                self.assertFalse(on)
+                self.assertIn("setup", why)
+
+    def test_load_plans_fills_shaders_but_keeps_the_plans_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            a, b = Path(td) / "a.json", Path(td) / "b.json"
+            a.write_text(json.dumps({"name": "a", "length": 20}))
+            b.write_text(json.dumps({"name": "b", "length": 20, "export": {"shaders": False}}))
+            plans = scene.load_plans([a, b], write_expanded=False, default_shaders=True)
+            got = {name: d["export"].get("shaders") for _p, name, d in plans}
+            self.assertEqual(got, {"a": True, "b": False})
+            plans = scene.load_plans([a], write_expanded=False)
+            self.assertNotIn("shaders", plans[0][2]["export"])
+
+    def test_video_options_written_and_others_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            run = Path(td) / "run"
+            run.mkdir()
+            (run / "options.txt").write_text("renderDistance:8\nfov:0.0\nresourcePacks:[\"vanilla\"]\n")
+            with mock.patch.object(scene, "RUN", run):
+                scene.use_looks_pack()
+                scene.use_looks_pack()   # twice: no duplicates
+            lines = (run / "options.txt").read_text().splitlines()
+            self.assertIn("fov:0.0", lines)
+            self.assertIn("renderDistance:16", lines)
+            self.assertIn("chunkSectionFadeInTime:0.0", lines)
+            self.assertIn('resourcePacks:["vanilla","file/scene-engine-looks"]', lines)
+            self.assertEqual(sum(l.startswith("renderDistance:") for l in lines), 1)
+
+    def test_setup_downloads_shaders_unless_no_shaders(self) -> None:
+        with mock.patch.object(sys, "argv", ["scene.py", "setup", "--no-shaders"]), \
+                mock.patch.object(scene, "setup", return_value=0) as fake_setup, \
+                mock.patch.dict(sys.modules, {"_pyenv": mock.MagicMock()}), self.assertRaises(SystemExit):
+            scene.main()
+        self.assertTrue(fake_setup.call_args[0][0].no_shaders)
+
+
 if __name__ == "__main__":
     unittest.main()

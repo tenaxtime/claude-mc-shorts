@@ -291,7 +291,7 @@ def setup(_args):
         say(f"flashback: downloading {f['filename']} ({f['size'] // 1_000_000} MB) from Modrinth ...")
         download(f["url"], RUN / "mods" / f["filename"], f["hashes"]["sha512"])
         say(f"flashback: OK ({f['filename']})")
-    if getattr(_args, "shaders", False):
+    if not getattr(_args, "no_shaders", False):   # the default look of every export (Iris + Sodium + Complementary)
         mc = props()["minecraft_version"]
         iris_needs = set()
         for slug, dest in (("iris", RUN / "optional-mods"), ("sodium", RUN / "optional-mods"), ("complementary-reimagined", RUN / "shaderpacks")):
@@ -406,13 +406,42 @@ def whisper_windows():
     say("whisper.cpp: OK" if whisper_cli() else f"whisper.cpp: downloaded, but whisper-cli.exe isn't where expected in {WHISPER_DIR}")
 
 
+def shaders_installed():
+    """Iris, Sodium and a shader pack (Complementary Reimagined) are in place (from `setup`)."""
+    opt, sp = RUN / "optional-mods", RUN / "shaderpacks"
+    return bool(opt.is_dir() and any(opt.glob("iris*.jar")) and any(opt.glob("sodium*.jar"))
+                and sp.is_dir() and any(sp.glob("*.zip")))
+
+
+def software_gl(headless=False):
+    """The game will render without a GPU (software OpenGL): shaders there are far too slow to export."""
+    if _env_truthy("LIBGL_ALWAYS_SOFTWARE"):
+        return True
+    if not LINUX:
+        return False
+    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return bool(headless or not has_display or not _linux_dri_devices())
+
+
+def default_shaders(headless=False):
+    """(on, why not): shaders are the default look of every export, unless they aren't set up or there's no GPU.
+    A plan's own "export": {"shaders": true/false} always wins."""
+    if not shaders_installed():
+        return False, f"shaders aren't set up (run `{PYCMD} tools/scene.py setup`: Iris, Sodium, Complementary Reimagined)"
+    if software_gl(headless):
+        return False, "this machine renders without a GPU (software OpenGL), where shaders are far too slow"
+    return True, ""
+
+
 def set_shaders(on):
-    """Shaders (Iris + Sodium + a shader pack, from `setup --shaders`) are only loaded for exports that ask for them."""
+    """Shaders (Iris + Sodium + a shader pack, from `setup`) are loaded only for exports (never for recording or
+    --preview), and for every export unless its plan says "export": {"shaders": false}."""
     opt = RUN / "optional-mods"
     jars = list(opt.glob("*.jar")) if opt.is_dir() else []
     packs = sorted((RUN / "shaderpacks").glob("*.zip")) if (RUN / "shaderpacks").is_dir() else []
     if on and (not jars or not packs):
-        raise SystemExit(f"this plan wants shaders: run `{PYCMD} tools/scene.py setup --shaders` first")
+        raise SystemExit(f"this plan wants shaders: run `{PYCMD} tools/scene.py setup` first "
+                         "(or set \"export\": {\"shaders\": false})")
     (RUN / "mods").mkdir(parents=True, exist_ok=True)
     names = {j.name for j in jars}
     for old in (RUN / "mods").glob("*.jar"):   # older Iris/Sodium copies left from a previous setup
@@ -514,8 +543,8 @@ def doctor(_args):
     opt = RUN / "optional-mods"
     shaders_ok = (opt.is_dir() and any(opt.glob("iris*.jar")) and any(opt.glob("sodium*.jar"))
                   and (RUN / "shaderpacks").is_dir() and any((RUN / "shaderpacks").glob("*.zip")))
-    line(shaders_ok, "shaders (Iris, Sodium, Complementary): only for plans with \"export\": {\"shaders\": true}",
-         f"{PYCMD} tools/scene.py setup --shaders", required=False)
+    line(shaders_ok, "shaders (Iris, Sodium, Complementary Reimagined): the default look of every export",
+         f"{PYCMD} tools/scene.py setup", required=False)
     free = shutil.disk_usage(ROOT).free / 1e9
     line(free > 5, f"disk space: {free:.0f} GB free", "free at least 5 GB (the first start downloads about 1 GB)")
     say("game: running" if game_running() else "game: not running (`run` starts it by itself)")
@@ -581,16 +610,26 @@ def build_looks(plans):
     return USERNAMES[model][0], (h.hexdigest()[:12] if files else "")
 
 
+# Video settings for good-looking exports (Minecraft's own options.txt keys; checked against 26.3). The rest of the
+# game's defaults (smooth lighting, all particles, entity shadows, mipmaps) already look right and are left alone.
+VIDEO_OPTIONS = {
+    "chunkSectionFadeInTime": "0.0",   # no terrain fading in at the start of a shot
+    "renderDistance": "16",            # fuller horizons in wide shots (exports only render what the camera sees)
+    "entityDistanceScaling": "2.0",    # mobs stay visible in far wide / orbit shots
+    "ao": "true",                      # smooth lighting
+    "entityShadows": "true",
+    "particles": "0",                  # all particles
+}
+
+
 def use_looks_pack():
-    """Turn the looks pack on in the game's options (before the game starts)."""
+    """Before the game starts: the looks pack on, and the video settings above, in the game's options.txt."""
     opt = RUN / "options.txt"
-    line = 'resourcePacks:["vanilla","file/scene-engine-looks"]'
-    if opt.exists():
-        lines = [l for l in opt.read_text().splitlines() if not l.startswith("resourcePacks:")]
-        opt.write_text("\n".join(lines + [line]) + "\n")
-    else:
-        RUN.mkdir(parents=True, exist_ok=True)
-        opt.write_text(line + "\n")
+    want = {"resourcePacks": '["vanilla","file/scene-engine-looks"]', **VIDEO_OPTIONS}
+    lines = opt.read_text().splitlines() if opt.exists() else []
+    lines = [l for l in lines if l.split(":", 1)[0] not in want]
+    RUN.mkdir(parents=True, exist_ok=True)
+    opt.write_text("\n".join(lines + [f"{k}:{v}" for k, v in want.items()]) + "\n")
 
 
 # ------------------------------------------------------------------ the game process
@@ -1038,13 +1077,14 @@ def apply_format(d, default=None):
     return json.dumps({"format": d.get("format"), "export": d.get("export")}, sort_keys=True) != before
 
 
-def load_plans(plan_paths, write_expanded=True, default_format=None):
+def load_plans(plan_paths, write_expanded=True, default_format=None, default_shaders=None):
     """Read and expand a list of plan JSON paths into [(path, name, dict), ...].
 
     Every plan comes out with its "format" and export size filled in (apply_format; *default_format* is the
     format of plans that set neither). A plan that had anything added (visuals, moves, sugar, its size) is written
     to run/scene-engine/expanded/<file> (with write_expanded) and that copy is the path returned, so the file the
-    game reads carries the size too."""
+    game reads carries the size too. *default_shaders* (True/False) fills in "export": {"shaders"} where a plan
+    doesn't set it (None leaves it out)."""
     plans = []
     sys.path.insert(0, str(ROOT / "tools"))
     import visuals
@@ -1073,6 +1113,9 @@ def load_plans(plan_paths, write_expanded=True, default_format=None):
             changed = apply_format(d, default_format) or changed
         except ValueError as e:
             raise SystemExit(f"plan {p}: {e}")
+        if default_shaders is not None and "shaders" not in d["export"]:   # the default look: shaders on
+            d["export"] = {**d["export"], "shaders": bool(default_shaders)}
+            changed = True
         if changed:
             # looks paths stay relative to the original plan's folder
             if d.get("looks"):
@@ -1198,12 +1241,17 @@ def validate_plans(plans):
 
 
 def check(args):
-    plans = load_plans(args.plans, write_expanded=False, default_format=getattr(args, "format", None))
+    on, why = default_shaders(bool(getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS")))
+    plans = load_plans(args.plans, write_expanded=False, default_format=getattr(args, "format", None),
+                       default_shaders=on)
     validate_plans(plans)
+    if not on:
+        say(f"note: plans that don't set \"shaders\" will export without them: {why}")
     for path, name, d in plans:
         cams = d.get("cameras") or []
         w, h = formats.plan_size(d)
-        say(f"OK {name}: {d.get('format')} {_size_txt(w, h)}, length={d.get('length')}t ({d.get('length', 0) / 20:.1f}s), "
+        say(f"OK {name}: {d.get('format')} {_size_txt(w, h)}, shaders {'on' if d['export'].get('shaders') else 'off'}, "
+            f"length={d.get('length')}t ({d.get('length', 0) / 20:.1f}s), "
             f"cameras={len(cams)}, watch={d.get('watch') or []}")
         for c in cams:
             if isinstance(c, dict) and c.get("pov"):
@@ -1216,12 +1264,16 @@ def check(args):
 
 
 def run(args):
-    plans = load_plans(args.plans, write_expanded=True, default_format=getattr(args, "format", None))
+    use_headless = bool(getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS"))
+    on, why = default_shaders(use_headless)
+    plans = load_plans(args.plans, write_expanded=True, default_format=getattr(args, "format", None),
+                       default_shaders=on)
     validate_plans(plans)
+    if not on and not args.record:
+        say(f"note: plans that don't set \"shaders\" export without them: {why}")
     out_root = Path(args.out).resolve() if args.out else ROOT / "out"
     started_here = not game_running()
     username, looks = build_looks(plans)
-    use_headless = bool(getattr(args, "headless", False) or _env_truthy("SCENE_HEADLESS"))
     start(args, quiet=True, username=username, looks=looks, headless=use_headless)
     failed = []
     qa_reports = []
@@ -1368,7 +1420,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     su = sub.add_parser("setup")
-    su.add_argument("--shaders", action="store_true", help="also download Iris, Sodium and a free shader pack")
+    su.add_argument("--no-shaders", action="store_true",
+                    help="skip Iris, Sodium and the Complementary Reimagined shader pack (downloaded by default: "
+                         "every export uses them unless its plan says \"export\": {\"shaders\": false})")
+    su.add_argument("--shaders", action="store_true", help=argparse.SUPPRESS)   # the default now; kept for old scripts
     su.add_argument("--whisper", action="store_true", help="also download the speech-to-text model for word timings")
     su.add_argument("--tts", default="edge", help="TTS provider to set up (default: edge; 'none' to skip)")
     su.add_argument("--set-tts-default", action="store_true", help="save --tts provider as default in user tts.json")

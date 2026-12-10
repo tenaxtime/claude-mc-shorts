@@ -791,8 +791,8 @@ def _run_engine_setup(
     setup_cmd = [sys.executable, str(scene_py), "setup"]
     if whisper:
         setup_cmd.append("--whisper")
-    if shaders:
-        setup_cmd.append("--shaders")
+    if not shaders:   # setup downloads Iris, Sodium and Complementary Reimagined by default
+        setup_cmd.append("--no-shaders")
     if tts_provider:
         setup_cmd.extend(["--tts", tts_provider])
         if set_tts_default and tts_provider != "none":

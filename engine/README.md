@@ -441,10 +441,11 @@ The log's player rows now also carry `health` and `sleeping`.
   switches). Without the window the tower clumped (two layers every 6 frames); with it every layer landed on its own
   tick, the export ran at normal speed, and the cameras on moving things were smooth (`evidence/slow-11-28/`).
 
-### Shaders (optional)
-`python3 tools/scene.py setup --shaders` downloads Iris, the Sodium version that Iris needs, and Complementary
-Reimagined from Modrinth (never shipped). A plan with `"export": {"shaders": true}` is recorded without shaders (lighter)
-and exported with them; `scene.py` swaps them in and out.
+### Shaders (on by default)
+`python3 tools/scene.py setup` downloads Iris, the Sodium version that Iris needs, and Complementary Reimagined from
+Modrinth (never shipped; `--no-shaders` skips them). Every export then uses them unless its plan says
+`"export": {"shaders": false}`; recording and `--preview` never do (lighter), and `scene.py` swaps them in and out.
+Without a GPU (software OpenGL, e.g. headless Linux) plans that don't choose export without shaders, with a note.
 
 ### Never hangs
 `scene.py` stops waiting the moment the game rejects a plan, shows a startup error (incompatible mods, crash), or stops
